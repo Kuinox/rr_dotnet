@@ -14,4 +14,12 @@ The deliverable is on `replay-workbench` ([PR #1](https://github.com/Kuinox/rr_d
 
 Follow-up: the installed VS Code recording command now captures a managed-only DLL and opens its values automatically (confirmed in a real editor session). The Passenger GUI performed forward/reverse `Program.cs:3 → :5 → :3`; its pinned full solution now builds without suppressions. Rider loaded the plugin in a fresh GUI profile; testing stopped at the Rider user agreement without accepting it. An eight-pair [capture benchmark](scripts/perf/README.md) measured 344 versus 5,314 managed bytes per hit in the tested hot loop. This is not a native rr speed claim.
 
+### Acceptance steps requiring another environment or user consent
+
+1. **Native rr** — on a permitted Linux x86-64 replay host, run `cli/rr-dotnet doctor --probe-rr`, then `scripts/smoke.sh` and the reverse breakpoint command in [hardware acceptance](docs/hardware-acceptance.md). Success requires an actual managed rr recording, correlated event, stack, and reverse breakpoint hit; a successful index-only run does not count.
+2. **Rider GUI** — in an already-consented Rider 2025.2.x profile install LSP4IJ 0.30.1 and the Rider plugin ZIP. Follow the [Rider launch instructions](integrations/rider/README.md), open `history.sqlite`, open **rr .NET: Indexed Timeline**, seek to a later hit, reverse, and verify the source line and local value. The disposable Rider GUI loaded both plugins but stopped at the user agreement. No agreement was accepted on the user's behalf.
+3. **Windows Visual Studio 2022** — install the Visual Studio VSIX, follow its [three launch examples](integrations/visual-studio/README.md), verify the local Python history engine first, then the remote history and live rr engines via SSH. Confirm an actual stopped frame and locals in each applicable mode, then disconnect. Windows VS and VSIXInstaller are not available in the Linux command environments.
+
+These are unexecuted acceptance gates, not successful tests. Independent feature limits (including missing dedicated timeline panels in Visual Studio and Passenger) are tracked separately.
+
 The [acceptance ledger](docs/acceptance-todo.md) tracks remaining coverage. No kernel or host security settings were changed.
