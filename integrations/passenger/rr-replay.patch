@@ -1,8 +1,8 @@
 diff --git a/src/Passenger.App/Debugging/DebugController.cs b/src/Passenger.App/Debugging/DebugController.cs
-index 939889b..9a40162 100644
+index 939889b..a1486bf 100644
 --- a/src/Passenger.App/Debugging/DebugController.cs
 +++ b/src/Passenger.App/Debugging/DebugController.cs
-@@ -722,6 +722,18 @@ public sealed class DebugController : IDisposable
+@@ -722,6 +722,21 @@ public sealed class DebugController : IDisposable
              browser: browser, unkept: unkept, copy: copies is not null);
      }
  
@@ -10,10 +10,13 @@ index 939889b..9a40162 100644
 +    {
 +        try
 +        {
-+            var replay = RrReplay.Read(Environment.GetEnvironmentVariable);
++            RrReplay replay = RrReplay.Read(Environment.GetEnvironmentVariable);
 +            string? error = await OpenAsync((built, log, output, starting) => DebugSession.ReplayAsync(replay, Breakpoints, built, log, output, starting),
 +                $"Replay: {replay.Input}", launched: true);
-+            if (error is not null) Message?.Invoke(this, error);
++            if (error is not null)
++            {
++                Message?.Invoke(this, error);
++            }
 +        }
 +        catch (ArgumentException e) { Message?.Invoke(this, e.Message); }
 +    }
@@ -21,7 +24,7 @@ index 939889b..9a40162 100644
      /// <summary>The column (from one) a line (from zero) asks the debugger for, in the file's text (an open file's as it is
      /// now, else as saved): in Avalonia XAML, its attribute's (the one at <paramref name="place"/>, from zero) or its line's
      /// first name's; in C#, a lambda's body's for a breakpoint inside it (at <paramref name="place"/>), else where the line's
-@@ -1883,6 +1895,11 @@ public sealed class DebugController : IDisposable
+@@ -1883,6 +1898,11 @@ public sealed class DebugController : IDisposable
              }
              IdeErrors.Observe(d.ResumeAsync(session => session.ContinueAsync(), "resume"));
          }, (d, c) => d.IsDebugging ? d.NotPaused() : actions.WhyNot(AppActions.Debug, c), new("Run", 1, 0));
@@ -34,7 +37,7 @@ index 939889b..9a40162 100644
              (d, _) => d.NotLive() ?? d.Session!.State switch
              {
 diff --git a/src/Passenger.App/Debugging/DebugSession.cs b/src/Passenger.App/Debugging/DebugSession.cs
-index 5454f4e..55876c6 100644
+index 5454f4e..2ee0741 100644
 --- a/src/Passenger.App/Debugging/DebugSession.cs
 +++ b/src/Passenger.App/Debugging/DebugSession.cs
 @@ -172,7 +172,7 @@ public sealed class DebugSession
@@ -99,7 +102,7 @@ index 5454f4e..55876c6 100644
                  LinesStartAt1 = true,
                  ColumnsStartAt1 = true,
                  PathFormat = "path",
-@@ -525,6 +540,31 @@ public sealed class DebugSession
+@@ -525,6 +540,42 @@ public sealed class DebugSession
              session.DataBreakpointsUnavailable = capabilities.SupportsDataBreakpoints == true ? null
                  : capabilities.DataBreakpointsUnavailable ?? "The debugger sets no data breakpoints";
              session.MovesNextStatement = capabilities.SupportsGotoTargetsRequest == true;
@@ -111,21 +114,32 @@ index 5454f4e..55876c6 100644
 +                {
 +                    // Some adapters hold the launch response until configurationDone; others answer first.
 +                    Task ready = Task.WhenAny(session.initialized.Task, session.ending.Task);
-+                    if (await Task.WhenAny(launch, ready).WaitAsync(TimeSpan.FromSeconds(30)) == launch) await launch;
++                    if (await Task.WhenAny(launch, ready).WaitAsync(TimeSpan.FromSeconds(30)) == launch)
++                    {
++                        await launch;
++                    }
 +                    await ready.WaitAsync(TimeSpan.FromSeconds(30));
 +                    session.GoingOn();
 +                    await SendReplayLinesAsync();
 +                    await session.connection.RequestAsync(DapCommands.ConfigurationDone, new DapEmpty());
 +                }
 +                await launch;
-+                if (capabilities.SupportsConfigurationDoneRequest != true) await SendReplayLinesAsync();
-+                if (session.State == DebugState.Starting) session.SetState(DebugState.Running);
++                if (capabilities.SupportsConfigurationDoneRequest != true)
++                {
++                    await SendReplayLinesAsync();
++                }
++                if (session.State == DebugState.Starting)
++                {
++                    session.SetState(DebugState.Running);
++                }
 +                return session;
 +
 +                async Task SendReplayLinesAsync()
 +                {
 +                    foreach (string path in breakpoints.Files.Where(session.Takes).ToList())
++                    {
 +                        await session.SendBreakpointsAsync(path);
++                    }
 +                }
 +            }
              await session.connection.RequestAsync(request, arguments);
@@ -133,10 +147,10 @@ index 5454f4e..55876c6 100644
              session.GoingOn();
 diff --git a/src/Passenger.App/Debugging/RrReplay.cs b/src/Passenger.App/Debugging/RrReplay.cs
 new file mode 100644
-index 0000000..0153ac2
+index 0000000..a0811c9
 --- /dev/null
 +++ b/src/Passenger.App/Debugging/RrReplay.cs
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,39 @@
 +using System.Diagnostics;
 +
 +namespace Passenger.App.Debugging;
@@ -149,21 +163,29 @@ index 0000000..0153ac2
 +        string? history = env("RR_PASSENGER_HISTORY");
 +        string? trace = env("RR_PASSENGER_TRACE");
 +        if ((history is null) == (trace is null))
++        {
 +            throw new ArgumentException("Set exactly one of RR_PASSENGER_HISTORY and RR_PASSENGER_TRACE before starting Passenger.");
++        }
 +        string input = (history ?? trace)!;
 +        if (!Path.IsPathFullyQualified(input) || !(history is null ? Directory.Exists(input) : File.Exists(input)))
++        {
 +            throw new ArgumentException("Replay input must be an existing absolute history file or trace directory.");
++        }
 +        string? adapter = env("RR_PASSENGER_ADAPTER");
 +        if (string.IsNullOrEmpty(adapter) || !Path.IsPathFullyQualified(adapter) || !File.Exists(adapter))
++        {
 +            throw new ArgumentException("Set RR_PASSENGER_ADAPTER to the absolute CLI executable (history) or adapter DLL (trace).");
-+        var start = new ProcessStartInfo(history is null ? "dotnet" : adapter) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
++        }
++        ProcessStartInfo start = new(history is null ? "dotnet" : adapter) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
 +        if (history is not null)
 +        {
 +            start.ArgumentList.Add("dap");
 +            return new(history, start, new { history });
 +        }
 +        if (!adapter.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
++        {
 +            throw new ArgumentException("Live replay requires the published RrDotNet.Dap.dll.");
++        }
 +        start.ArgumentList.Add(adapter);
 +        return new(input, start, new { trace = input, @event = env("RR_PASSENGER_EVENT") ?? "5000" });
 +    }
