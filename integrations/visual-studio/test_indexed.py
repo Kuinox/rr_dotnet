@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -16,8 +17,8 @@ class IndexedLaunchTest(unittest.TestCase):
             bundle = Path(tmp).resolve()
             hit = dict(file='Hello.cs', line=42, method='Tick', thread=7, osThread=71, values={'x': '25'})
             (bundle / 'hits.jsonl').write_text(json.dumps(hit) + '\n')
-            subprocess.run([CLI, 'index', bundle, '--managed-only'], check=True, timeout=10)
-            launch = json.loads((ROOT / 'launch.indexed.json').read_text())
+            subprocess.run([sys.executable, CLI, 'index', bundle, '--managed-only'], check=True, timeout=10)
+            launch = json.loads((ROOT / 'launch.local.json').read_text())
             launch['history'] = str(bundle / 'history.sqlite')
             requests = [('initialize', {'adapterID': 'rr-dotnet'}), ('launch', launch),
                         ('configurationDone', {}), ('threads', {}), ('stackTrace', {'threadId': 7}),
@@ -26,7 +27,7 @@ class IndexedLaunchTest(unittest.TestCase):
             for seq, (command, args) in enumerate(requests, 1):
                 payload = json.dumps(dict(seq=seq, type='request', command=command, arguments=args)).encode()
                 wire.extend(b'Content-Length: %d\r\n\r\n' % len(payload) + payload)
-            result = subprocess.run([CLI, 'dap'], input=wire, stdout=subprocess.PIPE, timeout=10, check=True)
+            result = subprocess.run([sys.executable, CLI, 'dap'], input=wire, stdout=subprocess.PIPE, timeout=10, check=True)
             stream = io.BytesIO(result.stdout)
             messages = []
             while header := stream.readline():

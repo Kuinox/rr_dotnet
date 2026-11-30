@@ -23,3 +23,16 @@
 "Language"="Managed (.NET)"
 "Adapter"="C:\Windows\System32\OpenSSH\ssh.exe"
 "AdapterArgs"="-T -o BatchMode=yes -o StrictHostKeyChecking=yes rr-dotnet-replay exec dotnet /opt/rr-dotnet/dist/RrDotNet.Dap/RrDotNet.Dap.dll"
+
+[$RootKey$\AD7Metrics\Engine\{2B1E4FFC-3AD2-484E-91DB-5BD29E59076C}]
+"Name"="rr .NET indexed history (Windows local)"
+"CLSID"="{DAB324E9-7B35-454C-ACA8-F6BB0D5C8673}"
+"AlwaysLoadLocal"=dword:00000001
+"AddressBP"=dword:00000000
+"CallStackBP"=dword:00000000
+"Attach"=dword:00000000
+"Exceptions"=dword:00000000
+"ExceptionConditions"=dword:00000000
+"Language"="Managed (.NET)"
+"Adapter"="C:\rr-dotnet\.venv\Scripts\python.exe"
+"AdapterArgs"="C:\rr-dotnet\cli\rr-dotnet dap"
