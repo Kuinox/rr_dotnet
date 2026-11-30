@@ -8,6 +8,7 @@
     <Optimize>false</Optimize>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="ObjectInspection/**/*.cs" />
     <Compile Include="../PortableSymbols.cs" />
     <PackageReference Include="Microsoft.Diagnostics.Runtime" Version="4.0.726401" />
   </ItemGroup>

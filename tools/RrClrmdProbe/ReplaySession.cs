@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Diagnostics.Runtime;
 
@@ -162,14 +161,11 @@ internal sealed class RrInspectionSession : IDisposable
     {
         var thread = _replay.Runtime?.Threads.FirstOrDefault(t => t.OSThreadId == threadId);
         if (thread == null) return [];
-        ManagedStackRootInfo[] roots;
-        try { roots = thread.EnumerateStackRoots().Take(256).Select(CreateRootInfo).ToArray(); }
-        catch (InvalidOperationException) { roots = []; }
         return thread.EnumerateStackTrace().Take(128).Select((f, depth) =>
         {
             var location = f.Method is { } method ? _replay.Symbols?.Locate(method, depth > 0 && f.InstructionPointer > 0 ? f.InstructionPointer - 1 : f.InstructionPointer) : null;
             return new ManagedStackFrameInfo(f.ToString() ?? "<unknown>", f.Kind.ToString(), f.InstructionPointer, f.StackPointer,
-                f.Method?.MethodDesc ?? 0, f.Method?.MetadataToken ?? 0, roots.Where(r => FrameMatchesRoot(f, r)).ToArray(), location?.Path, location?.Line ?? 0, location?.Column ?? 0);
+                f.Method?.MethodDesc ?? 0, f.Method?.MetadataToken ?? 0, location?.Path, location?.Line ?? 0, location?.Column ?? 0);
         }).ToArray();
     }
     // CLRMD can unwind to managed frames below native helpers. Never use a
@@ -193,113 +189,27 @@ internal sealed class RrInspectionSession : IDisposable
         catch (Exception ex) when (ex is InvalidOperationException or BadImageFormatException) { return null; }
     }
 
+    internal ClrRuntime? StoppedRuntime => _replay.Runtime;
+
+    internal IEnumerable<(string Name, ulong Address)> Roots(int tid, ManagedStackFrameInfo frame)
+    {
+        var thread = _replay.Runtime?.Threads.FirstOrDefault(t => t.OSThreadId == tid);
+        if (thread is null) yield break;
+        int i = 0;
+        foreach (var root in thread.EnumerateStackRoots())
+        {
+            var f = root.StackFrame;
+            if (f is null || f.StackPointer != frame.StackPointer ||
+                (f.InstructionPointer != frame.InstructionPointer && frame.Kind != nameof(ClrStackFrameKind.Runtime))) continue;
+            var name = root.RegisterName is {} reg ? $"{reg}{root.RegisterOffset:+#;-#;}" : $"root {i}";
+            yield return (name, root.Object.Address);
+            if (++i == 256) yield break;
+        }
+    }
+
     public void PrepareExecution() => _replay.Gdb.PrepareExecution();
     public void Interrupt() => _replay.Gdb.Interrupt();
     public void Dispose() => _replay.Dispose();
-    private static bool FrameMatchesRoot(ClrStackFrame frame, ManagedStackRootInfo root)
-    {
-        if (root.InstructionPointer == frame.InstructionPointer && root.StackPointer == frame.StackPointer)
-        {
-            return true;
-        }
-
-        return frame.Kind == ClrStackFrameKind.Runtime && root.StackPointer == frame.StackPointer;
-    }
-
-    private static ManagedStackRootInfo CreateRootInfo(ClrStackRoot root)
-    {
-        var obj = root.Object;
-        return new ManagedStackRootInfo(
-            Address: root.Address,
-            ObjectAddress: obj.Address,
-            InstructionPointer: root.StackFrame?.InstructionPointer ?? 0,
-            StackPointer: root.StackFrame?.StackPointer ?? 0,
-            RegisterName: root.RegisterName,
-            RegisterOffset: root.RegisterOffset,
-            TypeName: obj.Type?.Name ?? "<unknown>",
-            DisplayValue: FormatObject(obj),
-            Fields: ReadObjectFields(obj));
-    }
-
-    private static IReadOnlyList<ManagedObjectFieldInfo> ReadObjectFields(ClrObject obj)
-    {
-        if (!obj.IsValid || obj.Type is null)
-        {
-            return [];
-        }
-
-        var fields = new List<ManagedObjectFieldInfo>
-        {
-            new("address", $"0x{obj.Address:x16}", "address"),
-            new("type", obj.Type.Name ?? "<unknown>", "string"),
-            new("size", obj.Size.ToString(CultureInfo.InvariantCulture), "ulong"),
-        };
-
-        foreach (var field in obj.Type.Fields.Take(24))
-        {
-            try
-            {
-                fields.Add(new ManagedObjectFieldInfo(
-                    field.Name ?? "<unnamed>",
-                    ReadFieldValue(obj, field),
-                    field.Type?.Name ?? field.ElementType.ToString()));
-            }
-            catch
-            {
-                fields.Add(new ManagedObjectFieldInfo(field.Name ?? "<unnamed>", "<unreadable>", field.ElementType.ToString()));
-            }
-        }
-
-        return fields;
-    }
-
-    private static string ReadFieldValue(ClrObject obj, ClrInstanceField field)
-        => field.ElementType switch
-        {
-            ClrElementType.Boolean => field.Read<bool>(obj.Address, interior: false).ToString(),
-            ClrElementType.Char => field.Read<char>(obj.Address, interior: false).ToString(),
-            ClrElementType.Int8 => field.Read<sbyte>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.UInt8 => field.Read<byte>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.Int16 => field.Read<short>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.UInt16 => field.Read<ushort>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.Int32 => field.Read<int>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.UInt32 => field.Read<uint>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.Int64 => field.Read<long>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.UInt64 => field.Read<ulong>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.NativeInt => $"0x{field.Read<nint>(obj.Address, interior: false).ToInt64():x}",
-            ClrElementType.NativeUInt => $"0x{field.Read<nuint>(obj.Address, interior: false).ToUInt64():x}",
-            ClrElementType.Float => field.Read<float>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.Double => field.Read<double>(obj.Address, interior: false).ToString(CultureInfo.InvariantCulture),
-            ClrElementType.String => field.ReadString(obj.Address, interior: false) is { } s ? JsonSerializer.Serialize(s) : "null",
-            _ when field.IsObjectReference => FormatObject(field.ReadObject(obj.Address, interior: false)),
-            _ => $"0x{field.GetAddress(obj.Address):x16}",
-        };
-
-    private static string FormatObject(ClrObject obj)
-    {
-        if (obj.IsNull)
-        {
-            return "null";
-        }
-
-        if (!obj.IsValid)
-        {
-            return $"0x{obj.Address:x16} <invalid object>";
-        }
-
-        if (obj.Type?.IsString == true)
-        {
-            try
-            {
-                return $"{JsonSerializer.Serialize(obj.AsString(256))} @ 0x{obj.Address:x16}";
-            }
-            catch
-            {
-            }
-        }
-
-        return $"0x{obj.Address:x16} {obj.Type?.Name ?? "<unknown>"}";
-    }
 
 }
 internal sealed record ManagedThreadInfo(int Id, ulong ManagedThreadId, uint OSThreadId, string Name);
@@ -311,20 +221,7 @@ internal sealed record ManagedStackFrameInfo(
     ulong StackPointer,
     ulong MethodDesc,
     int MetadataToken,
-    IReadOnlyList<ManagedStackRootInfo> StackRoots, string? SourcePath, int Line, int Column);
-
-internal sealed record ManagedStackRootInfo(
-    ulong Address,
-    ulong ObjectAddress,
-    ulong InstructionPointer,
-    ulong StackPointer,
-    string? RegisterName,
-    int RegisterOffset,
-    string TypeName,
-    string DisplayValue,
-    IReadOnlyList<ManagedObjectFieldInfo> Fields);
-
-internal sealed record ManagedObjectFieldInfo(string Name, string Value, string TypeName);
+    string? SourcePath, int Line, int Column);
 
 internal sealed record ExecutionResult(
     bool Exited,

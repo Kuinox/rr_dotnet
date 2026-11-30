@@ -14,6 +14,7 @@
     <fileNamePatternMapping patterns="*.cs" serverId="rr-dotnet-live"/>
   </extensions>
   <actions>
+    <action id="rr.dotnet.Timeline" class="rr.rider.TimelineAction" text="rr .NET: Indexed Timeline"><add-to-group group-id="RunMenu" anchor="last"/></action>
     <action id="rr.dotnet.StepBack" class="rr.rider.ReverseAction$StepBack" text="rr .NET: Step Back"><add-to-group group-id="RunMenu" anchor="last"/></action>
     <action id="rr.dotnet.ReverseContinue" class="rr.rider.ReverseAction$Continue" text="rr .NET: Reverse Continue"><add-to-group group-id="RunMenu" anchor="last"/></action>
   </actions>

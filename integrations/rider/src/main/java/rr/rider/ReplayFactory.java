@@ -9,6 +9,9 @@ import com.intellij.execution.executors.DefaultDebugExecutor;
 import com.intellij.execution.process.ProcessHandler;
 import com.intellij.execution.runners.ExecutionEnvironment;
 import com.redhat.devtools.lsp4ij.dap.DebugMode;
+import com.redhat.devtools.lsp4ij.dap.DAPDebugProcess;
+import com.redhat.devtools.lsp4ij.dap.client.DAPClient;
+import com.redhat.devtools.lsp4ij.settings.ServerTrace;
 import com.redhat.devtools.lsp4ij.dap.LaunchConfiguration;
 import com.redhat.devtools.lsp4ij.dap.configurations.DAPRunConfigurationOptions;
 import com.redhat.devtools.lsp4ij.dap.descriptors.*;
@@ -62,6 +65,11 @@ public abstract class ReplayFactory extends DebugAdapterDescriptorFactory {
     @Override public DebugAdapterDescriptor createDebugAdapterDescriptor(
             @NotNull RunConfigurationOptions options, @NotNull ExecutionEnvironment environment) {
         return new DefaultDebugAdapterDescriptor(options, environment, getServerDefinition()) {
+            @Override public DAPClient createClient(DAPDebugProcess process, Map<String,Object> args,
+                        boolean debug, DebugMode mode, ServerTrace trace, DAPClient parent) {
+                if (backend == Backend.HISTORY) return new TimelineClient(process, args, debug, mode, trace, parent);
+                return super.createClient(process, args, debug, mode, trace, parent);
+            }
             @Override public ProcessHandler startServer() throws ExecutionException {
                 if (!(options instanceof DAPRunConfigurationOptions dap) || dap.getDebugMode() != DebugMode.LAUNCH)
                     throw new ExecutionException("Use a Debug Adapter Protocol Launch configuration");

@@ -30,6 +30,20 @@ public class ReplayTest {
             assertThrows(com.intellij.execution.ExecutionException.class, () -> factory.command(preset.getContent(), Map.of()));
         } finally { java.nio.file.Files.delete(dll); }
     }
+    @Test public void shortFilteredPagesUseServerCursorNotPageSize() {
+        var result = com.google.gson.JsonParser.parseString("""
+                {"currentId":2,"hasMore":true,"hits":[{"id":67},{"id":20000000001}]}
+                """).getAsJsonObject();
+        var page = TimelinePage.read(result, 41);
+        assertTrue(page.hasMore());
+        assertEquals(2, page.currentId());
+        assertEquals(20000000001L, page.hits().getLast().get("id").getAsLong());
+        assertThrows(IllegalArgumentException.class, () -> TimelinePage.read(result, 67));
+        result.add("hits", new com.google.gson.JsonArray());
+        assertThrows(IllegalArgumentException.class, () -> TimelinePage.read(result, 67));
+        result.addProperty("hasMore", false);
+        assertFalse(TimelinePage.read(result, 67).hasMore());
+    }
     @Test public void reverseRequestsUseActiveDapThread() {
         var calls = new ArrayList<String>();
         var server = new IDebugProtocolServer() {

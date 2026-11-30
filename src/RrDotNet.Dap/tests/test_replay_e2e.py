@@ -32,15 +32,15 @@ class FakeReplay(unittest.IsolatedAsyncioTestCase):
                 size = int(header.decode('ascii').split(':')[1].strip())
                 return json.loads(await proc.stdout.readexactly(size))
 
-            async def send(command, **args):
+            async def send(command, *, expected_success=True, **args):
                 nonlocal seq
                 seq += 1
                 proc.stdin.write(request(seq, command, args))
                 await proc.stdin.drain()
                 msg = await read()
                 self.assertEqual((msg.get('request_seq'), msg.get('command')), (seq, command), msg)
-                self.assertTrue(msg['success'], msg)
-                return msg.get('body', {})
+                self.assertEqual(msg['success'], expected_success, msg)
+                return msg.get('body', {}) if expected_success else msg['message']
 
             async def event(name):
                 msg = await read()
@@ -74,6 +74,8 @@ class FakeReplay(unittest.IsolatedAsyncioTestCase):
                     if cmd == 'next':
                         self.assertIn('one native instruction', stopped['description'])
                     self.assertEqual((await send('rr/position'))['event'], pos)
+                    error = await send('variables', expected_success=False, variablesReference=replay['variablesReference'])
+                    self.assertIn('stale', error)
                 await send('continue', threadId=tid)
                 await event('continued')
                 while not (root / 'running').exists():
