@@ -1,0 +1,21 @@
+<idea-plugin>
+  <id>io.github.kuinox.rrdotnet</id>
+  <name>rr .NET Replay</name>
+  <version>0.1.0</version>
+  <idea-version since-build="252" until-build="252.*"/>
+  <vendor>Kuinox</vendor>
+  <description>Debug recorded .NET executions in Rider using rr-dotnet and LSP4IJ. Includes backward stepping and reverse continue.</description>
+  <depends>com.intellij.modules.rider</depends>
+  <depends>com.redhat.devtools.lsp4ij</depends>
+  <extensions defaultExtensionNs="com.redhat.devtools.lsp4ij">
+    <debugAdapterServer id="rr-dotnet-history" name="rr .NET: Indexed History" factoryClass="rr.rider.ReplayFactory$History"/>
+    <debugAdapterServer id="rr-dotnet-live" name="rr .NET: Live rr Replay" factoryClass="rr.rider.ReplayFactory$Live"/>
+    <fileNamePatternMapping patterns="*.cs" serverId="rr-dotnet-history"/>
+    <fileNamePatternMapping patterns="*.cs" serverId="rr-dotnet-live"/>
+  </extensions>
+  <actions>
+    <action id="rr.dotnet.Timeline" class="rr.rider.TimelineAction" text="rr .NET: Indexed Timeline"><add-to-group group-id="RunMenu" anchor="last"/></action>
+    <action id="rr.dotnet.StepBack" class="rr.rider.ReverseAction$StepBack" text="rr .NET: Step Back"><add-to-group group-id="RunMenu" anchor="last"/></action>
+    <action id="rr.dotnet.ReverseContinue" class="rr.rider.ReverseAction$Continue" text="rr .NET: Reverse Continue"><add-to-group group-id="RunMenu" anchor="last"/></action>
+  </actions>
+</idea-plugin>

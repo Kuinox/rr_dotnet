@@ -1,0 +1,7 @@
+{
+  "type": "rr-dotnet",
+  "request": "launch",
+  "name": "Replay a managed rr trace",
+  "trace": "/home/replay/.local/share/rr/dotnet-5",
+  "event": "5000"
+}

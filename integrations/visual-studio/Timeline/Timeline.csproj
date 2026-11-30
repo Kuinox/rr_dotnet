@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <AssemblyName>RrDotNet.VisualStudio</AssemblyName>
+    <RootNamespace>RrDotNet.VisualStudio</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <TimelineMenuDir>$(MSBuildProjectDirectory)/obj/$(Configuration)/$(TargetFramework)</TimelineMenuDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="WindowsBase" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="System.Xaml" />
+    <PackageReference Include="Microsoft.VisualStudio.Shell.15.0" Version="17.0.31902.203" />
+    <PackageReference Include="Microsoft.VisualStudio.Debugger.DebugAdapterHost.Interfaces" Version="16.6.40406.1" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.VisualStudio.Validation" Version="17.0.28" />
+    <PackageReference Include="Microsoft.VisualStudio.Shared.VSCodeDebugProtocol" Version="16.6.40406.1" ExcludeAssets="runtime" PrivateAssets="all" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT'">
+    <PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2142" GeneratePathProperty="true" ExcludeAssets="all" PrivateAssets="all" />
+    <EmbeddedResource Include="$(TimelineMenuDir)/Menus.ctmenu" LogicalName="Menus.ctmenu" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OS)' != 'Windows_NT'">
+    <EmbeddedResource Include="Precompiled/Menus.ctmenu" LogicalName="Menus.ctmenu" />
+  </ItemGroup>
+  <Target Name="VerifyPrecompiledMenuSource" BeforeTargets="PrepareResourceNames" Condition="'$(OS)' != 'Windows_NT'">
+    <ReadLinesFromFile File="Precompiled/Menus.vsct.sha256">
+      <Output TaskParameter="Lines" PropertyName="MenuChecksumLine" />
+    </ReadLinesFromFile>
+    <VerifyFileHash File="Menus.vsct" Hash="$(MenuChecksumLine.Substring(0,64))" Algorithm="SHA256" />
+  </Target>
+  <Target Name="CompileTimelineMenu" BeforeTargets="PrepareResourceNames" Condition="'$(OS)' == 'Windows_NT'" Inputs="Menus.vsct" Outputs="$(TimelineMenuDir)/Menus.ctmenu">
+    <MakeDir Directories="$(TimelineMenuDir)" />
+    <Exec Command="&quot;$(PkgMicrosoft_VSSDK_BuildTools)\tools\vssdk\bin\VSCT.exe&quot; &quot;$(MSBuildProjectDirectory)\Menus.vsct&quot; &quot;$(TimelineMenuDir)/Menus.ctmenu&quot; -I&quot;$(PkgMicrosoft_VSSDK_BuildTools)\tools\VSSDK\inc&quot;" />
+  </Target>
+</Project>

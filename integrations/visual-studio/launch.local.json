@@ -1,0 +1,6 @@
+{
+  "type": "rr-dotnet",
+  "request": "launch",
+  "name": "Inspect local indexed history",
+  "history": "C:\\replay\\history.sqlite"
+}

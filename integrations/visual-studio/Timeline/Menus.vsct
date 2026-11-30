@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
+  <Extern href="stdidcmd.h" />
+  <Extern href="vsshlids.h" />
+  <Commands package="guidTimelinePackage">
+    <Groups><Group guid="guidTimelineCommands" id="TimelineGroup" priority="0x0600"><Parent guid="guidSHLMainMenu" id="IDM_VS_CSCD_WINDOWS" /></Group></Groups>
+    <Buttons><Button guid="guidTimelineCommands" id="ShowTimeline" priority="0x0100" type="Button">
+      <Parent guid="guidTimelineCommands" id="TimelineGroup" />
+      <Strings><ButtonText>rr .NET Timeline</ButtonText></Strings>
+    </Button></Buttons>
+  </Commands>
+  <Symbols>
+    <GuidSymbol name="guidTimelinePackage" value="{F53BEB3B-1CEE-4F7B-B6B7-07D4F1A5DCA5}" />
+    <GuidSymbol name="guidTimelineCommands" value="{DA3DE0F6-1981-4BF9-A149-9B62C372D08B}"><IDSymbol name="TimelineGroup" value="0x1020"/><IDSymbol name="ShowTimeline" value="0x0100"/></GuidSymbol>
+  </Symbols>
+</CommandTable>

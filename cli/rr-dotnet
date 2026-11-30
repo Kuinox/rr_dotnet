@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Record, query and replay source history. Python 3.9+, no Python dependencies."""
+import sys
+# A read-only CLI installation must not even attempt to create __pycache__.
+sys.dont_write_bytecode = True
+
+import argparse
+import contextlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import sqlite3
+import subprocess
+
+ROOT = Path(__file__).resolve().parent.parent
+from rrhistory.store import build_index, markers, connect
+
+
+def dotnet_tool(name):
+    built = ROOT / 'dist' / name / (name + '.dll')
+    if not built.is_file():
+        raise ValueError(f'{built} not found. Run scripts/build.sh first.')
+    return ['dotnet', str(built)]
+
+
+def checked_markers(trace):
+    cmd = ['rr', 'dump', str(trace)]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as child:
+        try:
+            yield from markers(child.stdout)
+            if child.wait():
+                raise ValueError('rr dump failed; index was not published')
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.stdout.close()
+
+
+def index(bundle, trace):
+    db = bundle / 'history.sqlite'
+    with contextlib.ExitStack() as cleanup:
+        events = cleanup.enter_context(contextlib.closing(checked_markers(trace))) if trace else None
+        n = build_index(bundle / 'hits.jsonl', db, events, trace)
+    print(f'{n:,} source hits indexed: {db}', file=sys.stderr)
+
+
+def record(a):
+    app = Path(a.app).resolve(strict=True)
+    if platform.system() != 'Linux' or (not a.managed_only and platform.machine() != 'x86_64'):
+        raise ValueError('recording requires Linux (x86-64 for rr correlation)')
+    weaver = dotnet_tool('RrDotNet.Instrument')
+    if app.suffix.lower() != '.dll' or not app.with_suffix('.runtimeconfig.json').is_file():
+        raise ValueError('pass a built framework-dependent application DLL (with .runtimeconfig.json)')
+    if not a.managed_only and not shutil.which('rr'):
+        raise ValueError('rr not found on PATH. Install rr or explicitly choose --managed-only.')
+    bundle = Path(a.out).resolve()
+    if bundle.is_relative_to(app.parent):
+        raise ValueError('output bundle must be outside the application build directory')
+    modules = [app]
+    for additional in a.module:
+        dll = (app.parent / additional).resolve(strict=True)
+        if dll.parent != app.parent or dll.suffix.lower() != '.dll':
+            raise ValueError('--module must name another DLL in the same build directory')
+        if dll not in modules:
+            modules.append(dll)
+    bundle.mkdir(mode=0o700,parents=True,exist_ok=False)
+    if a.single_writable_dir:
+        from rrhistory.workdir import configure
+        configure(bundle / '.capture')
+    stage = bundle / 'app'
+    shutil.copytree(app.parent, stage)
+    if a.single_writable_dir:
+        # copytree preserves source mode bits. The weaver replaces files in
+        # the staging root by rename; it does not need writable source files.
+        stage.chmod(stage.stat().st_mode | 0o700)
+    for module in modules:
+        filters = [word for pattern in a.method for word in ('--method',pattern)]
+        subprocess.run([*weaver, str(module), str(stage/module.name),*filters],check=True)
+    trace = None if a.managed_only else bundle / 'rr'
+    env = os.environ.copy()
+    env['RR_DOTNET_HISTORY'] = str(bundle/'hits.jsonl')
+    env['RR_DOTNET_STACKS'] = '1' if a.stacks else '0'
+    program = ['dotnet', str(stage/app.name), *a.args]
+    cmd = ['rr','record','-n','-o',str(trace),*program] if trace else program
+    status = subprocess.run(cmd,env=env).returncode
+    print(f'recorded command exit: {status}',file=sys.stderr)
+    if not (bundle / 'hits.jsonl').is_file():
+        raise ValueError('no history was written. Check app/rr diagnostics above and availability of fd 198.')
+    index(bundle, trace)
+    return status if status >= 0 else 128-status
+
+
+def query(a):
+    with contextlib.closing(connect(a.history)) as db:
+        terms = ['id>?']; params = [a.after]
+        for col in ('file','line','thread'):
+            val = getattr(a,col)
+            if val is not None:
+                terms.append(col+'=?'); params.append(val)
+        if a.variable is not None:
+            terms.append('id IN (SELECT id FROM hit_keys WHERE name=? AND id>?)'); params += [a.variable,a.after]
+        if not 1 <= a.limit <= 10000:
+            raise ValueError('limit must be 1..10000')
+        for row in db.execute('SELECT * FROM hits WHERE '+' AND '.join(terms)+' ORDER BY id LIMIT ?',(*params,a.limit)):
+            h = dict(row); h['values'] = json.loads(h.pop('vals')); print(json.dumps(h,ensure_ascii=False))
+
+
+def replay(a):
+    bundle = Path(a.bundle).resolve()
+    with contextlib.closing(connect(bundle/'history.sqlite')) as db:
+        row = db.execute('SELECT event FROM hits WHERE id=?',(a.hit,)).fetchone()
+        if not row or row[0] is None:
+            raise ValueError('hit not found or capture has no rr events')
+    # Only open the trace in the named bundle, never a command/path stored in a downloaded index.
+    os.execvp('rr',['rr','replay','-g',str(row[0]),str(bundle/'rr')])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(required=True,dest='command')
+    p=sub.add_parser('record',help='stage an app and capture source history under rr')
+    p.add_argument('--managed-only',action='store_true',help='capture source history without rr (no native replay)')
+    p.add_argument('--single-writable-dir',action='store_true',help='keep capture HOME, caches and scratch under the new bundle (does not sandbox app writes or change cwd)')
+    p.add_argument('--method',action='append',default=[],help='only instrument methods matching a case-sensitive name substring; repeatable')
+    p.add_argument('--stacks',action='store_true',help='also capture physical caller frames (higher recording cost)')
+    p.add_argument('--out',required=True,help='new bundle directory, outside the app build directory')
+    p.add_argument('--module',action='append',default=[],help='also instrument this adjacent library DLL; repeatable')
+    p.add_argument('app'); p.add_argument('args',nargs=argparse.REMAINDER)
+    p=sub.add_parser('index',help='rebuild a bundle index atomically'); p.add_argument('bundle'); p.add_argument('--managed-only',action='store_true')
+    p=sub.add_parser('query',help='page hits as JSON Lines'); p.add_argument('history'); p.add_argument('--after',type=int,default=0); p.add_argument('--file'); p.add_argument('--line',type=int); p.add_argument('--thread',type=int); p.add_argument('--variable'); p.add_argument('--limit',type=int,default=50)
+    p=sub.add_parser('replay',help='open rr/GDB at an indexed hit'); p.add_argument('bundle'); p.add_argument('--hit',type=int,required=True)
+    p=sub.add_parser('report',help='export a standalone interactive HTML slice of a history'); p.add_argument('history'); p.add_argument('--out',required=True); p.add_argument('--after',type=int,default=0); p.add_argument('--limit',type=int,default=5000)
+    p=sub.add_parser('doctor',help='inspect dependencies and optional hardware readiness'); p.add_argument('--probe-rr',action='store_true',help='record and replay /bin/true in a temporary directory')
+    from rrhistory.remote import arguments as remote_arguments
+    remote_arguments(sub.add_parser('remote',help='forward a stdio debugger session over SSH, docker exec or kubectl exec'))
+    p=sub.add_parser('dap',help='run the stdio debug adapter'); p.add_argument('--work-dir',help='remote writable parent directory for private session scratch')
+    a=parser.parse_args()
+    if a.command=='doctor':
+        from rrhistory.doctor import details,probe
+        report=details(ROOT)
+        if a.probe_rr: report['rrProbe']=probe()
+        print(json.dumps(report,indent=2))
+        return int(a.probe_rr and not report['rrProbe']['ok'])
+    if a.command=='record': return record(a)
+    if a.command=='index':
+        bundle=Path(a.bundle).resolve(); index(bundle,None if a.managed_only else bundle/'rr')
+    elif a.command=='query': query(a)
+    elif a.command=='replay': replay(a)
+    elif a.command=='report':
+        from rrhistory.report import export
+        export(a.history,a.out,a.after,a.limit)
+    elif a.command=='remote':
+        from rrhistory.remote import run
+        return run(a)
+    elif a.command=='dap':
+        from rrhistory.router import run
+        if a.work_dir:
+            import tempfile
+            from rrhistory.workdir import configure
+            base=Path(a.work_dir).resolve(strict=True)
+            with tempfile.TemporaryDirectory(prefix='.rr-dap-',dir=base) as scratch:
+                configure(Path(scratch))
+                return run(ROOT/'dist/RrDotNet.Dap/RrDotNet.Dap.dll')
+        return run(ROOT/'dist/RrDotNet.Dap/RrDotNet.Dap.dll')
+
+if __name__=='__main__':
+    try: sys.exit(main())
+    except (ValueError, OSError, sqlite3.Error, subprocess.CalledProcessError) as exc:
+        print(f'rr-dotnet: {exc}',file=sys.stderr); sys.exit(1)
