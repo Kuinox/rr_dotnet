@@ -460,6 +460,19 @@ class Adapter:
         if cmd == 'stepOut' and depth is None:
             raise ValueError('no caller stack captured at this hit; use next or rr/seek')
         depth_step = cmd in ('next', 'stepOut') and depth is not None
+        def breakpoint_rows(boundary=None):
+            # Merge index scans rather than loading every intervening source hit.
+            # For depth steps, stop strictly before the target: the final hit is
+            # appended separately even when it is not a breakpoint location.
+            bounded = 'AND id < ? ' if boundary is not None else ''
+            sql = f'SELECT id FROM hits WHERE id {op} ? {bounded}AND file=? AND line=? {ordered}'
+            prefix = (current, boundary) if boundary is not None else (current,)
+            streams = (self.db.execute(sql, (*prefix, *key)) for key in self.breaks)
+            ids = heapq.merge(*streams, key=lambda row: row['id'], reverse=back)
+            for matched in ids:
+                yield self.db.execute(SELECT + 'WHERE id=?', (matched['id'],)).fetchone()
+
+        step_target = None
         if stepping:
             args = (current,)
             if depth_step:
@@ -470,14 +483,13 @@ class Adapter:
             if depth_step and row is None:
                 self.stop(self.row, 'pause', 'No later matching stack depth on this recorded thread')
                 return
+            step_target = row['id'] if row is not None else None
             candidates = [row] if row is not None else []
+            if depth_step and self.breaks:
+                from itertools import chain
+                candidates = chain(breakpoint_rows(step_target), candidates)
         else:
-            # Only visit matching locations, including interleaved logpoints, in
-            # cursor order. No Python scan of the entire recording on continue.
-            sql = 'SELECT id FROM hits ' + where + 'AND file=? AND line=? ' + ordered
-            streams = (self.db.execute(sql, (current, *key)) for key in self.breaks)
-            ids = heapq.merge(*streams, key=lambda row: row['id'], reverse=back)
-            candidates = (self.db.execute(SELECT + 'WHERE id=?', (r['id'],)).fetchone() for r in ids)
+            candidates = breakpoint_rows()
         for row in candidates:
             stopping_ids = []
             vals = None
@@ -495,7 +507,7 @@ class Adapter:
             if stopping_ids:
                 self.stop(row, 'breakpoint', 'Recorded breakpoint', hitBreakpointIds=stopping_ids)
                 return
-            if stepping:
+            if stepping and row['id'] == step_target:
                 self.stop(row, 'step', 'Next matching stack depth' if depth_step else 'Adjacent recorded hit')
                 return
         row = self.db.execute(SELECT + f'ORDER BY id {end_order} LIMIT 1').fetchone()

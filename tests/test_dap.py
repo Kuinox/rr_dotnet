@@ -176,6 +176,16 @@ class HistoryTests(unittest.TestCase):
         self.req('configurationDone')
         self.req('next', threadId=1)
         self.assertEqual(self.req('rr/timeline')['currentId'], 5)
+        # Even a step which jumps over deeper frames/other threads must emit
+        # intervening logpoints and stop on an ordinary breakpoint.
+        self.req('rr/seek', id=1)
+        self.bps('Frame.cs', dict(line=1, hitCondition='2', logMessage='inside {v}'),
+                 dict(line=1, hitCondition='3'))
+        self.req('next', threadId=1)
+        self.assertEqual(self.messages[0]['body']['output'], 'inside 42\n')
+        self.assertEqual(self.messages[-1]['body']['reason'], 'breakpoint')
+        self.assertEqual(self.req('rr/timeline')['currentId'], 3)
+        self.bps('Frame.cs')
         self.req('rr/seek', id=3)
         body = self.req('stackTrace', threadId=1, startFrame=1, levels=1)
         self.assertEqual(body['totalFrames'], 3)
