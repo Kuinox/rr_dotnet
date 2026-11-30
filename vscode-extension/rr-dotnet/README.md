@@ -31,4 +31,14 @@ code --install-extension rr-dotnet-0.1.0.vsix
 
 The packaging command uses a pinned VS Code packaging tool (npm registry access on first use). Its prepublish step publishes the framework-dependent Release adapter with all runtime dependencies and builds the indexed adapter from `cli/rrhistory`, with `rrhistory.dap.main()` as the archive entry point. Neither a repository-relative shell script nor a Debug build is used when debugging. Run `npm run vscode:prepublish` before launching the extension from source. The archive smoke test checks payloads and sends an initialize request to the packaged history adapter in a fresh directory.
 
+### Test the installed debugger in VS Code
+
+After packaging, run the integration suite against a Linux desktop VS Code installation (set `VSCODE` to the extracted distribution root):
+
+```sh
+xvfb-run -a python3 tests/host/run.py --code "$VSCODE/bin/code" --electron "$VSCODE/code"
+```
+
+On a graphical desktop omit `xvfb-run -a`. For an isolated test container without a Chromium sandbox, append `--no-sandbox`. The runner uses a temporary profile, installs the VSIX into an empty extensions directory, and launches a separate test driver inside the real extension host. It verifies a source breakpoint, filtered timeline pagination and values, forward continue, seek, reverse continue, step back, and the resulting stack line. This is an indexed replay test; neither rr nor .NET is required to run it once the package exists.
+
 Indexed debugging requires `python3` on the extension host. Native replay needs a compatible Linux rr environment, `rr`, `gdb`, the .NET 10 runtime (`dotnet`), and access to the trace's binaries and matching DAC. The VSIX does not install these system tools or include the recording instrumenter.

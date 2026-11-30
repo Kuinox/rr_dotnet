@@ -1,0 +1,7 @@
+{
+  "name": "rr-host-test-driver",
+  "displayName": "rr host test driver",
+  "publisher": "rr-tests",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.80.0" }
+}

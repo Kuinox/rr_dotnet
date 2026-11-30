@@ -5,7 +5,7 @@ The indexed and native paths have independent gates. A managed-only run is not e
 - [x] Staged capture with real Debug DLL/portable PDB, primitive locals, recursive caller stacks and short-write tests. `scripts/test.sh`.
 - [x] Indexed seek, reverse, conditions, source remapping, trace values and full-history breakpoint density. `tests/test_dap.py` and extension tests.
 - [x] Repository-local build and test entry points with a reproducible sample, packaged adapters and offline report.
-- [ ] Real VS Code extension-host session: load extension, launch indexed adapter, bind a source breakpoint, navigate selected hits/values, reverse, disconnect. Data/protocol-only unit tests do not cover this.
+- [x] Real VS Code 1.109.5 Linux extension-host session under Xvfb (twice): install VSIX in a fresh profile, launch packaged indexed adapter, bind a line breakpoint, query hits 2 and 4, and verify stop sequence 1 → 2 → 5 → 4 → 3 with continue, seek, reverse and step-back. See `vscode-extension/rr-dotnet/tests/host/`. This tests the indexed session, not native rr.
 - [ ] Confirm native startup syntax, parser and event semantics against upstream rr, with captured-format regression cases.
 - [ ] Run `scripts/smoke.sh` on a compatible Linux x86-64 host with working rr/perf. Verify correlation, managed stacks and native replay. The unprivileged command containers on NAS and OVH cannot access hardware counters.
 - [ ] Validate native reverse breakpoint hits on hardware with `tools/RrClrmdProbe --verify-breakpoint`. Verify native stepping across JIT and runtime transitions and measure actual rr capture overhead there.
