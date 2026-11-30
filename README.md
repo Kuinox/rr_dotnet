@@ -57,6 +57,8 @@ The VS Code extension includes separate packaged adapters. Other DAP clients can
 
 ## Performance and verification
 
+Use `cli/rr-dotnet doctor` to inspect the local toolchain, or `cli/rr-dotnet doctor --probe-rr` to actually record and replay a disposable `/bin/true` trace without changing host settings. The [hardware acceptance guide](docs/hardware-acceptance.md) also exercises a real reverse source breakpoint. See the [acceptance ledger](docs/acceptance-todo.md) for the distinction between fixture, IDE-host and hardware coverage.
+
 The index has keyed lookups for hit ID, source line, thread and variable name; timeline pages use an exclusive ID cursor, not `OFFSET`. Caller stacks are interned. `scripts/bench-history.py` measures the index separately from capture: on the development container, a synthetic 100,000-hit run built in 2.16 s, with warm median seeks of 0.024 ms and 100-row source queries of 0.366 ms. These are SQLite measurements, **not** IDE latency or rr recording overhead. Probing every sequence point and unbuffered rr can be expensive; start with `--method` on hot programs.
 
 ```sh

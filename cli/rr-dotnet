@@ -121,8 +121,15 @@ def main():
     p=sub.add_parser('query',help='page hits as JSON Lines'); p.add_argument('history'); p.add_argument('--after',type=int,default=0); p.add_argument('--file'); p.add_argument('--line',type=int); p.add_argument('--thread',type=int); p.add_argument('--variable'); p.add_argument('--limit',type=int,default=50)
     p=sub.add_parser('replay',help='open rr/GDB at an indexed hit'); p.add_argument('bundle'); p.add_argument('--hit',type=int,required=True)
     p=sub.add_parser('report',help='export a standalone interactive HTML slice of a history'); p.add_argument('history'); p.add_argument('--out',required=True); p.add_argument('--after',type=int,default=0); p.add_argument('--limit',type=int,default=5000)
+    p=sub.add_parser('doctor',help='inspect dependencies and optional hardware readiness'); p.add_argument('--probe-rr',action='store_true',help='record and replay /bin/true in a temporary directory')
     sub.add_parser('dap',help='run the stdio debug adapter')
     a=parser.parse_args()
+    if a.command=='doctor':
+        from rrhistory.doctor import details,probe
+        report=details(ROOT)
+        if a.probe_rr: report['rrProbe']=probe()
+        print(json.dumps(report,indent=2))
+        return int(a.probe_rr and not report['rrProbe']['ok'])
     if a.command=='record': return record(a)
     if a.command=='index':
         bundle=Path(a.bundle).resolve(); index(bundle,None if a.managed_only else bundle/'rr')
