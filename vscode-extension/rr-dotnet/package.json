@@ -30,6 +30,22 @@
         "launch": {
           "oneOf": [{ "required": ["history"] }, { "required": ["trace"] }],
           "properties": {
+            "remote": {
+              "type": "object", "required": ["transport", "target"], "additionalProperties": false,
+              "description": "Run the replay adapter on a trusted target. history and trace are paths on that target.",
+              "properties": {
+                "transport": { "type": "string", "enum": ["ssh", "docker", "kubectl"], "description": "Authenticated stdio transport on the workspace extension host." },
+                "target": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "SSH host alias, Docker container name or ID, or Kubernetes pod name." },
+                "cli": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "default": "/opt/rr-dotnet/cli/rr-dotnet", "description": "Absolute POSIX path to the installed rr-dotnet executable on the target." },
+                "workDir": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "description": "Existing writable directory on the target for private replay scratch files." },
+                "namespace": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Kubernetes namespace (kubectl only)." },
+                "container": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Container within the pod (kubectl only)." }
+              },
+              "oneOf": [
+                { "properties": { "transport": { "enum": ["kubectl"] } } },
+                { "properties": { "transport": { "enum": ["ssh", "docker"] } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } }
+              ]
+            },
             "sourceFileMap": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Indexed history: map recorded path prefixes to local source directories." },
             "trace": { "type": "string", "description": "Path to an rr trace directory (instead of history)." },
             "history": { "type": "string", "description": "Path to an indexed history database (instead of trace)." },
@@ -40,6 +56,22 @@
         "attach": {
           "oneOf": [{ "required": ["history"] }, { "required": ["trace"] }],
           "properties": {
+            "remote": {
+              "type": "object", "required": ["transport", "target"], "additionalProperties": false,
+              "description": "Run the replay adapter on a trusted target. history and trace are paths on that target.",
+              "properties": {
+                "transport": { "type": "string", "enum": ["ssh", "docker", "kubectl"], "description": "Authenticated stdio transport on the workspace extension host." },
+                "target": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "SSH host alias, Docker container name or ID, or Kubernetes pod name." },
+                "cli": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "default": "/opt/rr-dotnet/cli/rr-dotnet", "description": "Absolute POSIX path to the installed rr-dotnet executable on the target." },
+                "workDir": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "description": "Existing writable directory on the target for private replay scratch files." },
+                "namespace": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Kubernetes namespace (kubectl only)." },
+                "container": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Container within the pod (kubectl only)." }
+              },
+              "oneOf": [
+                { "properties": { "transport": { "enum": ["kubectl"] } } },
+                { "properties": { "transport": { "enum": ["ssh", "docker"] } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } }
+              ]
+            },
             "sourceFileMap": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Indexed history: map recorded path prefixes to local source directories." },
             "history": { "type": "string", "description": "Path to an indexed history database (instead of trace)." },
             "trace": { "type": "string", "description": "Path to an rr trace directory (instead of history)." },

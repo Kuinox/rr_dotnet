@@ -24,6 +24,12 @@ Open `/tmp/sample.html` and select `Program.cs:44` and `input`. The four hits sh
 
 **No working rr?** Add `--managed-only` before `--out`. The same source history, breakpoints and time-series tools work, but the bundle has **no** native replay and `event` is null. This mode is explicit; a failed rr run never silently falls back to it. Use a new output directory for each capture.
 
+## Read-only containers and remote replay
+
+Set `record --single-writable-dir --out /captures/run-01` to stage, instrument and store scratch/history under a new bundle on your writable volume, without writing to the application or installation. See the [read-only container recipe](docs/container-capture.md), including rr permissions and app-specific paths. Keep the volume when the app exits.
+
+For remote debugging, run the adapter beside the trace over authenticated stdio. VS Code supports `remote` launch settings for SSH, `docker exec`, and `kubectl exec`; other DAP clients can use `cli/rr-dotnet remote`. Both history and native sessions use target-visible paths, not local machine paths. See [remote replay and source mapping](docs/remote-replay.md).
+
 ## In the debugger
 
 [VS Code instructions](vscode-extension/rr-dotnet/README.md) · [Rider](integrations/rider/README.md) · [Visual Studio](integrations/visual-studio/README.md) · [Passenger](integrations/passenger/README.md)

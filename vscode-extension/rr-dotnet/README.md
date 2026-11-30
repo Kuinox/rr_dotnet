@@ -8,7 +8,7 @@ On a trusted Linux workspace host, build a framework-dependent Debug application
 
 The **rr .NET Recording** output channel shows the application and CLI diagnostics. Cancel from the progress notification to stop the process group. A failure or cancellation retains any partial output for diagnosis and does not open a debug session. On success the new history opens with its timeline. For application arguments, instrumentation filters, or additional assemblies, use the repository CLI.
 
-On a Linux workspace host, select a hit and choose **Open this hit in live rr** to start an independent native debug session. The action uses that hit’s recorded rr event and the `rr/` trace directory next to `history.sqlite`; a managed-only capture has no such event. **Seek to event** instead moves the indexed session, without starting native replay.
+For a hit with a recorded rr event, choose **Open this hit in live rr** to start an independent native debug session using the `rr/` trace directory next to `history.sqlite`. With `remote` configured, the new session reuses the same target and opens the trace there: the replay target must support Linux rr, but the workspace extension host need not run Linux. Without `remote`, native replay requires a Linux workspace host. Managed-only captures have no native rr event. **Seek to event** instead moves the indexed session, without starting native replay.
 
 For native replay without an index, use a launch configuration in `.vscode/launch.json`:
 
@@ -23,6 +23,52 @@ For native replay without an index, use a launch configuration in `.vscode/launc
 ```
 
 For indexed history replace `trace` and `event` with `"history": "${workspaceFolder}/recording/history.sqlite"`. Add `"openTimeline": true` to open the timeline at the first stop. Paths are on the **workspace extension host** (e.g. inside WSL or SSH), not necessarily the desktop. Use a trusted workspace.
+
+## Replay on a remote target
+
+Use a **trusted workspace** and a recording you trust. Add one of the entries below to `configurations` in `.vscode/launch.json`, select it in **Run and Debug**, and press F5. Both `launch` and `attach` start a replay adapter beside the capture; neither attaches to an unrecorded process. The transport uses stdio and does not open a debugger port.
+
+**SSH — inspect an index on a replay host:**
+
+```json
+{
+  "name": "Inspect build capture", "type": "rr-dotnet", "request": "launch",
+  "remote": { "transport": "ssh", "target": "replay-host" },
+  "history": "/captures/build-42/history.sqlite", "openTimeline": true,
+  "sourceFileMap": { "/build/src": "${workspaceFolder}" }
+}
+```
+
+**Docker — replay a native trace in a running container:**
+
+```json
+{
+  "name": "Replay container trace", "type": "rr-dotnet", "request": "attach",
+  "remote": { "transport": "docker", "target": "replay-worker" },
+  "trace": "/captures/build-42/rr", "event": "5000"
+}
+```
+
+**Kubernetes — inspect a read-only capture with writable scratch space:**
+
+```json
+{
+  "name": "Inspect pod capture", "type": "rr-dotnet", "request": "launch",
+  "remote": {
+    "transport": "kubectl", "target": "api-replay", "namespace": "debug", "container": "app",
+    "cli": "/opt/rr-dotnet/cli/rr-dotnet", "workDir": "/scratch"
+  },
+  "history": "/captures/build-42/history.sqlite", "openTimeline": true
+}
+```
+
+Install Python 3 and the chosen transport client on the **workspace extension host**. The VSIX does not upload the CLI, capture, or binaries. Install the replay distribution (`cli/` and `dist/` together) on the **target**; `remote.cli` defaults to `/opt/rr-dotnet/cli/rr-dotnet`. Use an absolute target executable path if it is elsewhere. Provide exactly one of `history` (database file) or `trace` (rr directory), using a path visible **on the target**, not a desktop file picker or a local `${workspaceFolder}` path. `sourceFileMap` maps recorded source prefixes to your workspace; it does not copy sources. Optional `remote.workDir` is an existing writable, absolute target directory for private session scratch, not the capture path. Indexed inspection needs Python 3.9+ there; native replay also needs the compatible Linux rr environment described below, with access to binaries and the matching DAC.
+
+- **SSH:** Set `target` to a host alias. Configure user, port and identity in the workspace host's SSH config; verify the host key and noninteractive key authentication before starting. No password prompt, agent forwarding, or interactive shell is available. Login banners must not write to stdout.
+- **Docker:** Set `target` to a running container's name or ID. The workspace host's Docker context and credentials must allow `docker exec`.
+- **kubectl:** Set `target` to a running pod name. Use existing kubeconfig credentials and context with permission for pod exec. `namespace` and `container` are optional and apply only to `kubectl`.
+
+There is no arbitrary `command` or shell-arguments field. Grant exec access only to trusted users and targets. Remote replay does not change where **Record .NET history…** runs; capture on the target separately.
 
 ## Build and install
 

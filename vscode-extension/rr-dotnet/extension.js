@@ -9,12 +9,14 @@ const { register } = require('./descriptor');
 // the webview or the history database. The live session is independent of history.
 function liveLauncher(debug, session, platform = process.platform) {
   const history = session.configuration.history;
-  if (platform !== 'linux' || typeof history !== 'string' || !history) return undefined;
-  const trace = path.resolve(session.workspaceFolder?.uri.fsPath || '.', path.dirname(history), 'rr');
+  const remote = session.configuration.remote;
+  if (typeof history !== 'string' || !history || (!remote && platform !== 'linux')) return undefined;
+  const trace = remote ? path.posix.join(path.posix.dirname(history), 'rr')
+    : path.resolve(session.workspaceFolder?.uri.fsPath || '.', path.dirname(history), 'rr');
   return async event => {
     if (!Number.isSafeInteger(event) || event < 1) throw new Error('This hit has no usable rr event.');
     const started = await debug.startDebugging(session.workspaceFolder, {
-      type: 'rr-dotnet', request: 'launch', name: `Live rr · event ${event}`, trace, event: String(event)
+      type: 'rr-dotnet', request: 'launch', name: `Live rr · event ${event}`, trace, event: String(event), ...(remote ? {remote: {...remote}} : {})
     });
     if (!started) throw new Error(`Could not open ${trace} at rr event ${event}. See the Debug Console.`);
   };

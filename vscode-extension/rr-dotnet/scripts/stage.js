@@ -40,6 +40,11 @@ try {
   fs.accessSync(path.join(py, 'rrhistory/dap.py'));
   fs.writeFileSync(path.join(py, '__main__.py'), 'from rrhistory.dap import main\nraise SystemExit(main())\n');
   run('python3', ['-m', 'zipapp', py, '-o', path.join(runtime, 'history.pyz')]);
+  const remote = path.join(temp, 'remote');
+  fs.mkdirSync(path.join(remote, 'rrhistory'), { recursive: true });
+  for (const file of ['__init__.py', 'remote.py']) fs.copyFileSync(path.join(pkg, file), path.join(remote, 'rrhistory', file));
+  fs.writeFileSync(path.join(remote, '__main__.py'), 'from rrhistory.remote import main\nraise SystemExit(main())\n');
+  run('python3', ['-m', 'zipapp', remote, '-o', path.join(runtime, 'remote.pyz')]);
   const out = path.join(extension, 'runtime');
   fs.rmSync(out, { recursive: true, force: true });
   fs.cpSync(runtime, out, { recursive: true });
