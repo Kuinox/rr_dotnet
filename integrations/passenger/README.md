@@ -1,4 +1,4 @@
-# Replay a .NET recording in Passenger
+# Replay a .NET recording in Zaneris Passenger
 
 **This is a source patch, not a plugin for the stock IDE.** It targets the public Avalonia C# IDE [Zaneris/passenger at 97bfff04](https://github.com/Zaneris/passenger/tree/97bfff04bca39037045937bc6451172f0b2edfcb). No `Kuinox/Passenger` source was identified; compatibility with a separate Kuinox fork is **not verified**.
 
@@ -34,20 +34,20 @@ Select **Run → Open rr Replay**. Passenger starts `/absolute/path/to/cli/rr-do
 
 ## Optional: live rr trace (Linux)
 
-Build `src/RrDotNet.Dap/RrDotNet.Dap.csproj` in the rr_dotnet checkout with the repo SDK first. Use its **executable apphost**, not the DLL or `dotnet run`:
+Run `./scripts/build.sh` from the rr_dotnet checkout with its repo SDK first. Put `dotnet` on Passenger's PATH and point the integration at the **published DLL**:
 
 ```sh
 env -u RR_PASSENGER_HISTORY \
-  RR_PASSENGER_ADAPTER="$RR_ROOT/src/RrDotNet.Dap/bin/Debug/net10.0/RrDotNet.Dap" \
+  RR_PASSENGER_ADAPTER="$RR_ROOT/dist/RrDotNet.Dap/RrDotNet.Dap.dll" \
   RR_PASSENGER_TRACE='/absolute/path/to/rr/trace' RR_PASSENGER_EVENT=5000 \
   just run '/absolute/path/to/recorded/solution'
 ```
 
-The same menu action starts the specified apphost with **no** argv and sends `launch` with `trace` and `event` (default `"5000"`). Use an event where the managed process exists. This mode requires working local rr replay, GDB, .NET runtime/DAC, matching binaries and symbols. It is not remote/container debugging. A Linux rr trace is not a portable indexed history.
+The same menu action runs `dotnet /absolute/path/to/dist/RrDotNet.Dap/RrDotNet.Dap.dll` and sends `launch` with `trace` and `event` (default `"5000"`). Use an event where the managed process exists. This mode requires working local rr replay, GDB, .NET runtime/DAC, matching binaries and symbols. It is not remote/container debugging. A Linux rr trace is not a portable indexed history.
 
 ## Limits and verification
 
-* Restart the patched IDE to change inputs. Exactly one input variable must be set. Paths are literal absolute paths; the adapter must be executable. Launch from a trusted shell/environment.
+* Restart the patched IDE to change inputs. Exactly one input variable must be set. Paths are literal absolute paths; the history CLI must be executable, or for live replay the adapter DLL must be readable. Launch from a trusted shell/environment.
 * Open matching source at its recorded path for source navigation. Ordinary source breakpoints are forwarded; binding, available values and step granularity depend on the selected adapter. Indexed steps move between captured hits, not arbitrary machine instructions. No Passenger-specific Hot Reload, expression execution, exception/function/data breakpoint handling, recording UI, or custom history/timeline pane is added.
 * Headless smoke test (Python 3, .NET 10 SDK, Git): from rr_dotnet run `python3 integrations/passenger/smoke.py /path/to/passenger`. This checks the patch applies to a clean copy of the pin, compiles the patch's actual launcher, tests ambiguous inputs and trace arguments, and exercises the indexed launcher against the real CLI over stdio (initialize, launch, configurationDone, threads, forward/reverse, disconnect).
-* The smoke test passed on Linux. It is **not** a build or GUI test of the whole IDE; Passenger SDK 11 and a graphical display were unavailable. For end-to-end acceptance: `just build`, launch as above, open a history with at least three hits, step forward then back and compare the highlighted line and captured values. Place a breakpoint on a previous hit, step past it and reverse-continue back. Stop, then F5 a regular project to check the built-in debugger is unaffected. Live rr + Passenger was not exercised here.
+* The smoke test passed on Linux. It is **not** a build or GUI test of the whole IDE; The .NET 11.0.100 SDK was available and `dotnet build Passenger.slnx` was attempted, but dependency restore did not finish within three minutes. No GUI verification was performed. For end-to-end acceptance: `just build`, launch as above, open a history with at least three hits, step forward then back and compare the highlighted line and captured values. Place a breakpoint on a previous hit, step past it and reverse-continue back. Stop, then F5 a regular project to check the built-in debugger is unaffected. Live rr + Passenger was not exercised here.

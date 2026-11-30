@@ -133,10 +133,10 @@ index 5454f4e..55876c6 100644
              session.GoingOn();
 diff --git a/src/Passenger.App/Debugging/RrReplay.cs b/src/Passenger.App/Debugging/RrReplay.cs
 new file mode 100644
-index 0000000..54571d9
+index 0000000..0153ac2
 --- /dev/null
 +++ b/src/Passenger.App/Debugging/RrReplay.cs
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,31 @@
 +using System.Diagnostics;
 +
 +namespace Passenger.App.Debugging;
@@ -155,13 +155,16 @@ index 0000000..54571d9
 +            throw new ArgumentException("Replay input must be an existing absolute history file or trace directory.");
 +        string? adapter = env("RR_PASSENGER_ADAPTER");
 +        if (string.IsNullOrEmpty(adapter) || !Path.IsPathFullyQualified(adapter) || !File.Exists(adapter))
-+            throw new ArgumentException("Set RR_PASSENGER_ADAPTER to the absolute path to the adapter executable.");
-+        var start = new ProcessStartInfo(adapter) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
++            throw new ArgumentException("Set RR_PASSENGER_ADAPTER to the absolute CLI executable (history) or adapter DLL (trace).");
++        var start = new ProcessStartInfo(history is null ? "dotnet" : adapter) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
 +        if (history is not null)
 +        {
 +            start.ArgumentList.Add("dap");
 +            return new(history, start, new { history });
 +        }
++        if (!adapter.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
++            throw new ArgumentException("Live replay requires the published RrDotNet.Dap.dll.");
++        start.ArgumentList.Add(adapter);
 +        return new(input, start, new { trace = input, @event = env("RR_PASSENGER_EVENT") ?? "5000" });
 +    }
 +}

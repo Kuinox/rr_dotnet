@@ -2,7 +2,7 @@
 
 - [JetBrains Rider](rider/README.md)
 - [Visual Studio](visual-studio/README.md) (not Visual Studio Code)
-- [Passenger](passenger/README.md)
+- [Passenger](passenger/README.md) — source patch for the public **Zaneris/passenger** C# IDE. An authenticated lookup for `Kuinox/Passenger` returned 404; compatibility with a separate fork is unknown.
 
 Each client uses DAP over stdin/stdout. **Choose both the appropriate adapter executable and the matching launch request**; `history` and `trace` are not interchangeable. These integrations open existing recordings rather than launching a new recording of your project.
 

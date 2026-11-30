@@ -35,8 +35,12 @@ env.Add("RR_PASSENGER_TRACE", args[2]);
 try { Read(); throw new Exception("accepted conflicting inputs"); } catch(ArgumentException) { }
 env.Remove("RR_PASSENGER_HISTORY");
 env.Add("RR_PASSENGER_EVENT", "420");
+string dll = Path.Combine(args[2], "publish dir", "RrDotNet.Dap.dll");
+Directory.CreateDirectory(Path.GetDirectoryName(dll)!);
+File.WriteAllText(dll, ""); // Validate argv construction; no trace replay is simulated here.
+env["RR_PASSENGER_ADAPTER"] = dll;
 var live=Read();
-if (live.Start.ArgumentList.Count != 0 || JsonSerializer.SerializeToElement(live.Arguments).GetProperty("event").GetString() != "420") throw new Exception("bad trace launch");
+if (live.Start.FileName != "dotnet" || !live.Start.ArgumentList.SequenceEqual(new[]{dll}) || JsonSerializer.SerializeToElement(live.Arguments).GetProperty("event").GetString() != "420") throw new Exception("bad trace launch");
 ''')
         subprocess.run(['dotnet', 'build', '--nologo', '-v:q'], cwd=probe, check=True)
         history = root / 'history ü.sqlite'
