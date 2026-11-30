@@ -11,6 +11,9 @@ import re
 import sqlite3
 import sys
 from itertools import islice
+from decimal import Decimal
+from operator import eq, ne, lt, le, gt, ge
+from typing import NamedTuple
 
 from . import store
 
@@ -108,13 +111,97 @@ def source(path):
     return {'name': re.split(r'[/\\]', path)[-1], 'path': path}
 
 
+NUMBER = r'-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,4})?'
+COMPARISONS = {'==': eq, '!=': ne, '<': lt, '<=': le, '>': gt, '>=': ge}
+
+
+def condition(expression):
+    if expression is None or expression == '':
+        return None
+    if isinstance(expression, str) and len(expression) <= 4096:
+        m = re.fullmatch(r'([A-Za-z_][A-Za-z_0-9.]*)\s*(==|!=|<=|>=|<|>)\s*(.+)', expression.strip())
+        if m:
+            key, op, rhs = m.groups()
+            if re.fullmatch(NUMBER, rhs):
+                return key, COMPARISONS[op], Decimal(rhs)
+            if rhs.startswith('"'):
+                literal = json.loads(rhs)
+                if isinstance(literal, str):
+                    return key, COMPARISONS[op], literal
+    raise ValueError('expected name op number or name op "string" (one comparison only)')
+
+
+class Breakpoint(NamedTuple):
+    id: int
+    log: object
+    predicate: object
+    hit_id: object  # None = every occurrence
+
+    def matches(self, hit_id, vals):
+        if self.hit_id is not None and self.hit_id != hit_id:
+            return False
+        if self.predicate is None:
+            return True
+        key, compare, literal = self.predicate
+        value = vals.get(key)
+        if not isinstance(value, str):
+            return False
+        if isinstance(literal, Decimal):
+            if len(value) > 4096 or not re.fullmatch(NUMBER, value):
+                return False
+            value = Decimal(value)
+        return compare(value, literal)
+
+
+class SourceMap:
+    """Lexical directory mapping, independent of the adapter host's OS."""
+    def __init__(self, mapping):
+        if not isinstance(mapping, dict):
+            raise ValueError('sourceFileMap must be an object of recorded-to-local path prefixes')
+        self.forward, self.reverse = [], []
+        for rec, local in mapping.items():
+            for rules, left, right in ((self.forward, rec, local), (self.reverse, local, rec)):
+                prefix = text(left, 'sourceFileMap prefix').replace('\\', '/').rstrip('/')
+                target = text(right, 'sourceFileMap target')
+                windows = bool(re.match(r'^(?:[A-Za-z]:/|//)', left.replace('\\', '/')))
+                if any((p.lower() == prefix.lower() if windows or w else p == prefix) for p, _, w in rules):
+                    raise ValueError('ambiguous sourceFileMap prefix: ' + left)
+                rules.append((prefix, target, windows))
+        for rules in (self.forward, self.reverse):
+            rules.sort(key=lambda rule: len(rule[0]), reverse=True)
+
+    @staticmethod
+    def translate(path, rules):
+        normal = path.replace('\\', '/')
+        for prefix, target, windows in rules:
+            part = normal[:len(prefix)]
+            if (part.lower() != prefix.lower() if windows else part != prefix):
+                continue
+            tail = normal[len(prefix):]
+            if tail and not tail.startswith('/'):
+                continue
+            if '..' in tail.split('/'):
+                raise ValueError('parent traversal in mapped source path')
+            sep = '\\' if '\\' in target else '/'
+            return target.rstrip('/\\') + tail.replace('/', sep) if tail else target
+        return path
+
+    def source(self, recorded):
+        return source(self.translate(recorded, self.forward))
+
+    def recorded(self, local):
+        return self.translate(local, self.reverse)
+
+
 class Adapter:
     def __init__(self, send):
         self.send = send
         self.db = self.row = None
+        self._callers = None
+        self.paths = SourceMap({})
         self.has_key_index = False
         self.overviews = {}  # small cache for repeated stopped events in an immutable index
-        self.breaks = {}  # (exact recorded file, 1-based line) -> [(id, log template)]
+        self.breaks = {}  # (exact recorded file, 1-based line) -> list[Breakpoint]
         self.next_bp = self.handle = 1
         self.initialized = self.configured = self.done = False
         self.line_offset = 0
@@ -154,7 +241,8 @@ class Adapter:
             self.event(self.post[0], **self.post[1])
 
     def stop(self, row, reason, description, **extra):
-        self.handle += 1 + (self.depth() or 0)  # retire all frame IDs from the previous stop
+        self.handle += 1 + len(self._callers or ())  # retire frame IDs issued at previous stop
+        self._callers = None
         self.row = row
         self.post = ('stopped', dict(reason=reason, description=description,
                                      threadId=row['thread'], allThreadsStopped=True, **extra))
@@ -173,7 +261,8 @@ class Adapter:
             self.column = int(a.get('columnsStartAt1', True) is not False)
             self.initialized = True
             return dict(supportsConfigurationDoneRequest=True, supportsStepBack=True,
-                        supportsLogPoints=True, supportsEvaluateForHovers=True,
+                        supportsLogPoints=True, supportsConditionalBreakpoints=True,
+                        supportsHitConditionalBreakpoints=True, supportsEvaluateForHovers=True,
                         supportsTerminateRequest=True, supportsDelayedStackTraceLoading=True)
         if not self.initialized:
             raise ValueError('initialize first')
@@ -181,6 +270,7 @@ class Adapter:
             if self.db is not None:
                 raise ValueError('history already open')
             path = text(a.get('history'), 'history path (for trace-only replay use the live adapter)')
+            paths = SourceMap(a.get('sourceFileMap', {}))
             db = store.connect(path)
             try:
                 db.row_factory = sqlite3.Row
@@ -191,7 +281,8 @@ class Adapter:
             except Exception:
                 db.close()
                 raise
-            self.db, self.row = db, row
+            db.create_function('rr_bp_matches', 4, self.bp_matches)
+            self.db, self.row, self.paths = db, row, paths
             self.post = ('initialized', {})
             return
         if self.db is None:
@@ -257,31 +348,39 @@ class Adapter:
             return None
         return integer(self.row['depth'], 'captured stack depth', 0, MAX_CALLERS)
 
+    def callers(self):
+        if self._callers is None:
+            frames = []
+            if 'stack' in self.row.keys() and self.row['stack'] is not None:
+                saved = self.db.execute('SELECT callers FROM stacks WHERE id=?', (self.row['stack'],)).fetchone()
+                if saved is None:
+                    raise ValueError('missing captured caller stack')
+                frames = json.loads(saved[0])
+            depth = self.depth()
+            if (not isinstance(frames, list) or len(frames) > MAX_CALLERS or
+                    (depth is not None and len(frames) != depth)):
+                raise ValueError('invalid captured caller stack')
+            self._callers = frames
+        return self._callers
+
     def frame_index(self, a):
         index = integer(a.get('frameId'), 'frameId') - self.handle
-        if not 0 <= index <= (self.depth() or 0):
+        if not 0 <= index <= len(self.callers()):
             raise ValueError('unknown or stale frameId')
         return index
 
     def stack_trace(self, a):
         start = integer(a.get('startFrame', 0), 'startFrame')
         levels = integer(a.get('levels', 0), 'levels')
-        total = 1 + (self.depth() or 0)
+        callers = self.callers()
+        total = 1 + len(callers)
         end = min(total, start + levels) if levels else total
         frames = []
-        callers = []
-        if start < end and end > 1:
-            saved = self.db.execute('SELECT callers FROM stacks WHERE id=?', (self.row['stack'],)).fetchone()
-            if saved is None:
-                raise ValueError('missing captured caller stack')
-            callers = json.loads(saved[0])
-            if not isinstance(callers, list) or len(callers) + 1 != total:
-                raise ValueError('invalid captured caller stack')
         for i in range(start, end):
             r = self.row if i == 0 else callers[i-1]
             frame = dict(id=self.handle+i, name=r['method'], line=0, column=0)
             if r['file']:
-                frame['source'] = source(r['file'])
+                frame['source'] = self.paths.source(r['file'])
                 if r['line'] > 0:
                     frame.update(line=r['line']-self.line_offset, column=self.column)
             frames.append(frame)
@@ -297,7 +396,8 @@ class Adapter:
 
     def breakpoints(self, a):
         src = a.get('source')
-        path = text(src.get('path') if isinstance(src, dict) else None, 'source.path')
+        local = text(src.get('path') if isinstance(src, dict) else None, 'source.path')
+        path = self.paths.recorded(local)
         requested = a.get('breakpoints', [])
         if not isinstance(requested, list):
             raise ValueError('breakpoints must be an array')
@@ -309,18 +409,33 @@ class Adapter:
             line = integer(bp.get('line'), 'line', 1-self.line_offset, 2**31-1) + self.line_offset
             log = bp.get('logMessage')
             reason = None
-            if bp.get('condition') or bp.get('hitCondition') or 'column' in bp:
-                reason = 'Only unconditional source-line breakpoints are supported'
-            elif log is not None and (not isinstance(log, str) or len(log) > 4096):
-                reason = 'logMessage must be text (at most 4096 characters)'
-            elif not self.db.execute('SELECT 1 FROM hits WHERE file=? AND line=? LIMIT 1', (path, line)).fetchone():
-                reason = 'No recorded hit at this exact source path and line'
-            entry = dict(verified=reason is None, line=line-self.line_offset, source=source(path))
+            hit_id = None
+            try:
+                predicate = condition(bp.get('condition'))
+                if 'column' in bp:
+                    raise ValueError('Only source-line breakpoints are supported')
+                if log is not None and (not isinstance(log, str) or len(log) > 4096):
+                    raise ValueError('logMessage must be text (at most 4096 characters)')
+                hit = bp.get('hitCondition')
+                if hit not in (None, ''):
+                    if not isinstance(hit, str) or not re.fullmatch(r'[1-9][0-9]{0,18}', hit.strip()):
+                        raise ValueError('hitCondition must be a positive decimal occurrence number')
+                    nth = integer(int(hit.strip()), 'hitCondition', 1)
+                    row = self.db.execute('SELECT id FROM hits WHERE file=? AND line=? ORDER BY id LIMIT 1 OFFSET ?',
+                                          (path, line, nth-1)).fetchone()
+                    if row is None:
+                        raise ValueError('No such recorded occurrence at this location')
+                    hit_id = row[0]
+                elif not self.db.execute('SELECT 1 FROM hits WHERE file=? AND line=? LIMIT 1', (path, line)).fetchone():
+                    raise ValueError('No recorded hit at this exact source path and line')
+            except ValueError as e:
+                reason = str(e)
+            entry = dict(verified=reason is None, line=line-self.line_offset, source=source(local))
             if reason:
                 entry['message'] = reason
             else:
                 entry['id'] = self.next_bp
-                new.setdefault((path, line), []).append((self.next_bp, log))
+                new.setdefault((path, line), []).append(Breakpoint(self.next_bp, log, predicate, hit_id))
                 self.next_bp += 1
             result.append(entry)
         if len(new) > 256:
@@ -328,6 +443,11 @@ class Adapter:
         self.breaks = new
         self.overviews.clear()
         return {'breakpoints': result}
+
+    def bp_matches(self, file, line, hit_id, raw):
+        group = self.breaks.get((file, line), ())
+        vals = json.loads(raw) if any(bp.predicate is not None for bp in group) else None
+        return any(bp.matches(hit_id, vals) for bp in group)
 
     def move(self, cmd):
         back = cmd in ('stepBack', 'reverseContinue')
@@ -360,12 +480,17 @@ class Adapter:
             candidates = (self.db.execute(SELECT + 'WHERE id=?', (r['id'],)).fetchone() for r in ids)
         for row in candidates:
             stopping_ids = []
-            for bp_id, log in self.breaks.get((row['file'], row['line']), []):
-                if log is None:
-                    stopping_ids.append(bp_id)
+            vals = None
+            for bp in self.breaks.get((row['file'], row['line']), []):
+                if vals is None and (bp.predicate is not None or bp.log is not None):
+                    vals = values(row)
+                if not bp.matches(row['id'], vals):
+                    continue
+                if bp.log is None:
+                    stopping_ids.append(bp.id)
                 else:
-                    output = render_log(log, values(row))
-                    self.event('output', category='console', output=output+'\n', source=source(row['file']),
+                    output = render_log(bp.log, vals)
+                    self.event('output', category='console', output=output+'\n', source=self.paths.source(row['file']),
                                line=row['line']-self.line_offset)
             if stopping_ids:
                 self.stop(row, 'breakpoint', 'Recorded breakpoint', hitBreakpointIds=stopping_ids)
@@ -408,6 +533,9 @@ class Adapter:
                     pairs = ','.join('(?,?)' for _ in self.breaks)
                     table += f' JOIN (VALUES {pairs}) AS bp ON file=bp.column1 AND line=bp.column2'
                     args = [item for loc in self.breaks for item in loc] + args
+                    if any(bp.predicate is not None or bp.hit_id is not None
+                           for group in self.breaks.values() for bp in group):
+                        clauses.append('rr_bp_matches(file,line,hits.id,vals)')
                 else:
                     clauses.append('0')
             first = self.db.execute('SELECT min(id) FROM hits').fetchone()[0]

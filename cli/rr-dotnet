@@ -66,7 +66,8 @@ def record(a):
     stage = bundle / 'app'
     shutil.copytree(app.parent, stage)
     for module in modules:
-        subprocess.run([*weaver, str(module), str(stage/module.name)],check=True)
+        filters = [word for pattern in a.method for word in ('--method',pattern)]
+        subprocess.run([*weaver, str(module), str(stage/module.name),*filters],check=True)
     trace = None if a.managed_only else bundle / 'rr'
     env = os.environ.copy()
     env['RR_DOTNET_HISTORY'] = str(bundle/'hits.jsonl')
@@ -111,6 +112,7 @@ def main():
     sub = parser.add_subparsers(required=True,dest='command')
     p=sub.add_parser('record',help='stage an app and capture source history under rr')
     p.add_argument('--managed-only',action='store_true',help='capture source history without rr (no native replay)')
+    p.add_argument('--method',action='append',default=[],help='only instrument methods matching a case-sensitive name substring; repeatable')
     p.add_argument('--stacks',action='store_true',help='also capture physical caller frames (higher recording cost)')
     p.add_argument('--out',required=True,help='new bundle directory, outside the app build directory')
     p.add_argument('--module',action='append',default=[],help='also instrument this adjacent library DLL; repeatable')

@@ -1,0 +1,9 @@
+# Live replay stepping
+
+`next` defaults to DAP `statement` granularity. At a stopped, JIT-mapped managed instruction, the adapter asks GDB to step over one machine instruction (`nexti`), refreshes its CLRMD snapshot, and checks the portable PDB sequence point at the new PC. `statement` stops when the IL sequence point changes; `line` ignores changes between points on the same document line. Changing method or document ends either kind of step. Paths and lines describe recorded code, which may differ from your checkout.
+
+The adapter compares the top CLRMD frame IP with the selected thread's actual GDB PC before trusting a sequence point. Without a match at the start, it performs **one native step-over** and reports the fallback in the stopped-event description. If a mapping disappears, it stops at that instruction instead of searching through native helpers. It does not predict branch destinations or remove user breakpoints. Breakpoint, signal, exit, pause and unexpected GDB stops take precedence over the source search.
+
+The search performs at most 32 native steps and checks a two-second budget between steps. A single native step-over can take longer, especially across a call, and a CLRMD snapshot can be slow. Use Pause to interrupt a running GDB step-over. If the search budget expires, the stopped event says so; another `next` can continue from there. Optimized/inlined code is limited by the DAC's JIT map and matching PDB; this is not a logical async or inline-frame stepper.
+
+`next` with `granularity: "instruction"` always requests exactly one native step-over. Live `stepIn`, `stepBack` and `stepOut` without a granularity retain their native GDB behavior (step instruction, reverse step instruction and finish native frame). Explicit `line` or `statement` is rejected for those requests rather than pretending to perform managed source stepping. Indexed history stepping is a separate adapter.

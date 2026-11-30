@@ -1,0 +1,6 @@
+{
+  "type": "rr-dotnet",
+  "request": "launch",
+  "name": "Inspect indexed rr .NET history",
+  "history": "/home/replay/recordings/sample/history.sqlite"
+}

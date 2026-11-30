@@ -1,0 +1,8 @@
+scripts/**
+tests/**
+test/**
+*.vsix
+.gitignore
+.vscodeignore
+node_modules/**
+**/*.pdb

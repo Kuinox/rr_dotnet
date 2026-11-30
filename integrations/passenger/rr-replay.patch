@@ -1,0 +1,167 @@
+diff --git a/src/Passenger.App/Debugging/DebugController.cs b/src/Passenger.App/Debugging/DebugController.cs
+index 939889b..9a40162 100644
+--- a/src/Passenger.App/Debugging/DebugController.cs
++++ b/src/Passenger.App/Debugging/DebugController.cs
+@@ -722,6 +722,18 @@ public sealed class DebugController : IDisposable
+             browser: browser, unkept: unkept, copy: copies is not null);
+     }
+ 
++    private async Task OpenReplayAsync()
++    {
++        try
++        {
++            var replay = RrReplay.Read(Environment.GetEnvironmentVariable);
++            string? error = await OpenAsync((built, log, output, starting) => DebugSession.ReplayAsync(replay, Breakpoints, built, log, output, starting),
++                $"Replay: {replay.Input}", launched: true);
++            if (error is not null) Message?.Invoke(this, error);
++        }
++        catch (ArgumentException e) { Message?.Invoke(this, e.Message); }
++    }
++
+     /// <summary>The column (from one) a line (from zero) asks the debugger for, in the file's text (an open file's as it is
+     /// now, else as saved): in Avalonia XAML, its attribute's (the one at <paramref name="place"/>, from zero) or its line's
+     /// first name's; in C#, a lambda's body's for a breakpoint inside it (at <paramref name="place"/>), else where the line's
+@@ -1883,6 +1895,11 @@ public sealed class DebugController : IDisposable
+             }
+             IdeErrors.Observe(d.ResumeAsync(session => session.ContinueAsync(), "resume"));
+         }, (d, c) => d.IsDebugging ? d.NotPaused() : actions.WhyNot(AppActions.Debug, c), new("Run", 1, 0));
++        Add("rr.openReplay", "Open rr Replay", (d, _) => IdeErrors.Observe(d.OpenReplayAsync()), (_, _) => null, new("Run", 0, 30));
++        Add("rr.stepBack", "Step Back", (d, _) => IdeErrors.Observe(d.ResumeAsync(s => s.StepBackAsync(), "step back")),
++            (d, _) => d.NotPaused() ?? (d.Session!.CanReverse ? null : "This adapter cannot step back"), new("Run", 1, 30));
++        Add("rr.reverseContinue", "Reverse Continue", (d, _) => IdeErrors.Observe(d.ResumeAsync(s => s.ReverseContinueAsync(), "reverse continue")),
++            (d, _) => d.NotPaused() ?? (d.Session!.CanReverse ? null : "This adapter cannot reverse"), new("Run", 1, 31));
+         Add(AppActions.Pause, "Pause Program", (d, c) => IdeErrors.Observe(d.Session!.PauseAsync()),
+             (d, _) => d.NotLive() ?? d.Session!.State switch
+             {
+diff --git a/src/Passenger.App/Debugging/DebugSession.cs b/src/Passenger.App/Debugging/DebugSession.cs
+index 5454f4e..55876c6 100644
+--- a/src/Passenger.App/Debugging/DebugSession.cs
++++ b/src/Passenger.App/Debugging/DebugSession.cs
+@@ -172,7 +172,7 @@ public sealed class DebugSession
+     }
+ 
+     private DebugSession(AdapterEnd adapter, BreakpointStore breakpoints, BuiltLines lines, Action<string> log, Action<OutputEvent> output, Func<string, int, string?, int?, int?>? columns,
+-        bool elsewhere, AdapterPlace? place, bool quiet = false, DebugEngine engine = DebugEngine.Managed)
++        bool elsewhere, AdapterPlace? place, bool quiet = false, DebugEngine engine = DebugEngine.Managed, bool replay = false)
+     {
+         Engine = engine;
+         Elsewhere = elsewhere || place is not null;
+@@ -222,7 +222,13 @@ public sealed class DebugSession
+             UiThread.Post(() => OnEvent(name, copy));
+         };
+         Quiet = quiet;
+-        if (!quiet)
++        if (replay)
++        {
++            // Replay accepts ordinary source breakpoints, not Passenger's CLR-specific exception/function options.
++            breakpoints.Join(this);
++            breakpoints.Changed += OnBreakpointsChanged;
++        }
++        else if (!quiet)
+         {
+             JoinBreakpoints();
+         }
+@@ -485,17 +491,26 @@ public sealed class DebugSession
+     private static Func<Task<AdapterEnd>> OwnAdapter(AdapterPlace? place, bool elsewhere) =>
+         async () => new ProcessEnd(await ChildProcesses.StartAsync(AdapterStart(place, elsewhere)));
+ 
++    internal static Task<DebugSession> ReplayAsync(RrReplay replay, BreakpointStore breakpoints, BuiltLines lines, Action<string> log,
++        Action<OutputEvent> output, Action<DebugSession> starting) => StartAsync(
++            async () => new ProcessEnd(await ChildProcesses.StartAsync(replay.Start)), replay.Input, DapCommands.Launch, replay.Arguments,
++            breakpoints, lines, log, output, null, null, starting, elsewhere: false, place: null, replay: true);
++
++    public bool CanReverse { get; private set; }
++    public Task StepBackAsync() => Resume("stepBack");
++    public Task ReverseContinueAsync() => Resume("reverseContinue");
++
+     /// <summary>Opens the session: the adapter told what to start, the breakpoints sent (a quiet session's none, and no
+     /// exception to stop at), then configurationDone, whose answer waits for the program's runtime however long it takes. A
+     /// session stopped meanwhile ends the start at once, failing it with <see cref="StoppedStarting"/>.</summary>
+     private static async Task<DebugSession> StartAsync(Func<Task<AdapterEnd>> start, string program, string request, object arguments, BreakpointStore breakpoints, BuiltLines lines,
+         Action<string> log, Action<OutputEvent> output, Func<RunInTerminalArguments, Task<Run.TerminalRun>>? runInTerminal, Func<string, int, string?, int?, int?>? columns,
+-        Action<DebugSession>? starting, bool elsewhere, AdapterPlace? place, bool quiet = false, DebugEngine engine = DebugEngine.Managed)
++        Action<DebugSession>? starting, bool elsewhere, AdapterPlace? place, bool quiet = false, DebugEngine engine = DebugEngine.Managed, bool replay = false)
+     {
+         UiThread.Check();
+         // A Stop meanwhile finds the tab still opening, which its session closes.
+         AdapterEnd adapter = await start();
+-        DebugSession session = new(adapter, breakpoints, lines, log, output, columns, elsewhere, place, quiet, engine) { Program = program, Attached = request == DapCommands.Attach };
++        DebugSession session = new(adapter, breakpoints, lines, log, output, columns, elsewhere, place, quiet, engine, replay) { Program = program, Attached = request == DapCommands.Attach };
+         IdeLog.Write(IdeLog.Debugger, $"[{session.connection.Name}] {request} {program}");
+         if (runInTerminal is not null)
+         {
+@@ -515,7 +530,7 @@ public sealed class DebugSession
+             {
+                 ClientId = "passenger",
+                 ClientName = "Passenger",
+-                AdapterId = engine switch { DebugEngine.GDScript => "gdscript", DebugEngine.WebAssembly => "webassembly", _ => "coreclr" },
++                AdapterId = replay ? "rr-dotnet" : engine switch { DebugEngine.GDScript => "gdscript", DebugEngine.WebAssembly => "webassembly", _ => "coreclr" },
+                 LinesStartAt1 = true,
+                 ColumnsStartAt1 = true,
+                 PathFormat = "path",
+@@ -525,6 +540,31 @@ public sealed class DebugSession
+             session.DataBreakpointsUnavailable = capabilities.SupportsDataBreakpoints == true ? null
+                 : capabilities.DataBreakpointsUnavailable ?? "The debugger sets no data breakpoints";
+             session.MovesNextStatement = capabilities.SupportsGotoTargetsRequest == true;
++            if (replay)
++            {
++                session.CanReverse = capabilities.SupportsStepBack == true;
++                Task launch = session.connection.RequestAsync(request, arguments);
++                if (capabilities.SupportsConfigurationDoneRequest == true)
++                {
++                    // Some adapters hold the launch response until configurationDone; others answer first.
++                    Task ready = Task.WhenAny(session.initialized.Task, session.ending.Task);
++                    if (await Task.WhenAny(launch, ready).WaitAsync(TimeSpan.FromSeconds(30)) == launch) await launch;
++                    await ready.WaitAsync(TimeSpan.FromSeconds(30));
++                    session.GoingOn();
++                    await SendReplayLinesAsync();
++                    await session.connection.RequestAsync(DapCommands.ConfigurationDone, new DapEmpty());
++                }
++                await launch;
++                if (capabilities.SupportsConfigurationDoneRequest != true) await SendReplayLinesAsync();
++                if (session.State == DebugState.Starting) session.SetState(DebugState.Running);
++                return session;
++
++                async Task SendReplayLinesAsync()
++                {
++                    foreach (string path in breakpoints.Files.Where(session.Takes).ToList())
++                        await session.SendBreakpointsAsync(path);
++                }
++            }
+             await session.connection.RequestAsync(request, arguments);
+             await Task.WhenAny(session.initialized.Task, session.ending.Task).WaitAsync(TimeSpan.FromSeconds(30));
+             session.GoingOn();
+diff --git a/src/Passenger.App/Debugging/RrReplay.cs b/src/Passenger.App/Debugging/RrReplay.cs
+new file mode 100644
+index 0000000..54571d9
+--- /dev/null
++++ b/src/Passenger.App/Debugging/RrReplay.cs
+@@ -0,0 +1,28 @@
++using System.Diagnostics;
++
++namespace Passenger.App.Debugging;
++
++// Only the IDE's inherited environment selects the executable. Never run an adapter named by project files.
++internal sealed record RrReplay(string Input, ProcessStartInfo Start, object Arguments)
++{
++    public static RrReplay Read(Func<string, string?> env)
++    {
++        string? history = env("RR_PASSENGER_HISTORY");
++        string? trace = env("RR_PASSENGER_TRACE");
++        if ((history is null) == (trace is null))
++            throw new ArgumentException("Set exactly one of RR_PASSENGER_HISTORY and RR_PASSENGER_TRACE before starting Passenger.");
++        string input = (history ?? trace)!;
++        if (!Path.IsPathFullyQualified(input) || !(history is null ? Directory.Exists(input) : File.Exists(input)))
++            throw new ArgumentException("Replay input must be an existing absolute history file or trace directory.");
++        string? adapter = env("RR_PASSENGER_ADAPTER");
++        if (string.IsNullOrEmpty(adapter) || !Path.IsPathFullyQualified(adapter) || !File.Exists(adapter))
++            throw new ArgumentException("Set RR_PASSENGER_ADAPTER to the absolute path to the adapter executable.");
++        var start = new ProcessStartInfo(adapter) { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
++        if (history is not null)
++        {
++            start.ArgumentList.Add("dap");
++            return new(history, start, new { history });
++        }
++        return new(input, start, new { trace = input, @event = env("RR_PASSENGER_EVENT") ?? "5000" });
++    }
++}

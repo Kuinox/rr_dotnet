@@ -1,65 +1,53 @@
 {
   "name": "rr-dotnet",
-  "displayName": "rr .NET Debug Adapter",
-  "description": "Local debug adapter registration for rr_dotnet.",
-  "version": "0.0.1",
+  "displayName": "rr .NET Debugger",
+  "description": "Explore an rr replay or an indexed .NET execution history.",
+  "version": "0.1.0",
   "publisher": "kuinox",
-  "engines": {
-    "vscode": "^1.80.0"
+  "repository": "https://github.com/Kuinox/rr_dotnet.git",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Debuggers"],
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "activationEvents": ["onDebugResolve:rr-dotnet"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "vscode:prepublish": "node scripts/stage.js",
+    "package": "npx --yes --package=@vscode/vsce@3.6.2 vsce package --no-dependencies"
   },
-  "categories": [
-    "Debuggers"
-  ],
   "contributes": {
-    "debuggers": [
-      {
-        "type": "rr-dotnet",
-        "label": "rr .NET",
-        "program": "./adapter.sh",
-        "configurationAttributes": {
-          "launch": {
-            "required": [
-              "trace"
-            ],
-            "properties": {
-              "trace": {
-                "type": "string",
-                "description": "Path to the rr trace directory."
-              },
-              "event": {
-                "type": "string",
-                "default": "5000",
-                "description": "rr event number where replay should stop."
-              }
-            }
-          },
-          "attach": {
-            "required": [
-              "trace"
-            ],
-            "properties": {
-              "trace": {
-                "type": "string",
-                "description": "Path to the rr trace directory."
-              },
-              "event": {
-                "type": "string",
-                "default": "5000",
-                "description": "rr event number where replay should stop."
-              }
-            }
+    "commands": [
+      { "command": "rr-dotnet.seekEvent", "category": "rr .NET", "title": "Seek to live rr event…" },
+      { "command": "rr-dotnet.openTimeline", "title": "rr .NET: Open Timeline" },
+      { "command": "rr-dotnet.openHistory", "category": "rr .NET", "title": "Open indexed history…" }
+    ],
+    "debuggers": [{
+      "type": "rr-dotnet",
+      "label": "rr .NET",
+      "configurationAttributes": {
+        "launch": {
+          "oneOf": [{ "required": ["history"] }, { "required": ["trace"] }],
+          "properties": {
+            "sourceFileMap": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Indexed history: map recorded path prefixes to local source directories." },
+            "trace": { "type": "string", "description": "Path to an rr trace directory (instead of history)." },
+            "history": { "type": "string", "description": "Path to an indexed history database (instead of trace)." },
+            "event": { "type": "string", "description": "Starting rr replay event." },
+            "openTimeline": { "type": "boolean", "default": false, "description": "Open the timeline on the first stop of an indexed history session." }
           }
         },
-        "initialConfigurations": [
-          {
-            "name": "rr .NET snapshot",
-            "type": "rr-dotnet",
-            "request": "launch",
-            "trace": "/home/kuinox/.local/share/rr/dotnet-5",
-            "event": "5000"
+        "attach": {
+          "oneOf": [{ "required": ["history"] }, { "required": ["trace"] }],
+          "properties": {
+            "sourceFileMap": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Indexed history: map recorded path prefixes to local source directories." },
+            "history": { "type": "string", "description": "Path to an indexed history database (instead of trace)." },
+            "trace": { "type": "string", "description": "Path to an rr trace directory (instead of history)." },
+            "event": { "type": "string", "description": "Starting rr replay event." },
+            "openTimeline": { "type": "boolean", "default": false, "description": "Open the timeline on the first stop." }
           }
-        ]
-      }
-    ]
+        }
+      },
+      "initialConfigurations": [{ "name": "Replay rr trace", "type": "rr-dotnet", "request": "launch", "trace": "${workspaceFolder}/trace", "event": "5000" }]
+    }]
   }
 }

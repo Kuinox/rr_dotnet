@@ -8,7 +8,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Draco.Dap" Version="0.4.10-pre" />
+    <Compile Include="../../tools/RrClrmdProbe/Transport.cs" Link="Probe/Transport.cs" />
+    <Compile Include="../../tools/RrClrmdProbe/ReplaySession.cs" Link="Probe/ReplaySession.cs" />
+    <Compile Include="../../tools/RrClrmdProbe/PortableSymbols.cs" Link="Probe/PortableSymbols.cs" />
     <PackageReference Include="Microsoft.Diagnostics.Runtime" Version="4.0.726401" />
   </ItemGroup>
 

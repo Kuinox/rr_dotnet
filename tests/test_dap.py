@@ -2,7 +2,6 @@
 import io
 import json
 from pathlib import Path
-import sqlite3
 import sys
 import tempfile
 import unittest
@@ -86,6 +85,24 @@ class HistoryTests(unittest.TestCase):
         self.req('next', threadId=1)
         self.assertEqual(self.messages[-1]['body']['description'], 'End of recorded history')
 
+    def test_conditions_and_occurrences_are_direction_independent(self):
+        valid, log, missing = self.bps('B.cs', dict(line=2, condition='n >= 2e1', hitCondition='2'),
+                                       dict(line=2, condition='a.b == "wide: 💙"', logMessage='n={n}'),
+                                       dict(line=2, condition='absent != "anything"'))
+        self.assertTrue(all(b['verified'] for b in (valid,log,missing)))
+        for cmd, start in [('continue', 1), ('reverseContinue', 6)]:
+            self.req('rr/seek', id=start)
+            self.req(cmd, threadId=1)
+            self.assertEqual(self.messages[0]['body']['output'], 'n=30\n')
+            self.assertEqual(self.messages[-1]['body']['hitBreakpointIds'], [valid['id']])
+            self.assertEqual(self.req('rr/timeline')['currentId'], 4)
+        self.assertEqual(self.req('rr/overview', buckets=1, breakpoints=True)['buckets'][0]['count'], 1)
+        self.bps('B.cs', dict(line=2, condition='n >= 20',hitCondition='1'))
+        self.assertEqual(self.req('rr/overview', buckets=1, breakpoints=True)['buckets'][0]['count'], 0)
+        invalid = self.bps('A.cs', *(dict(line=1, condition=c) for c in ['n == 20+1','n = 2','f() == 2', 'n > true','n == "x" || n > 2']),
+                           *(dict(line=1, hitCondition=c) for c in ['0','-1','>2','3','1.0']))
+        self.assertTrue(all(not b['verified'] and b['message'] for b in invalid))
+
     def test_cursor_stack_and_locals(self):
         self.req('rr/seek', id=4)
         self.assertEqual(self.req('threads')['threads'][0]['id'], 2)
@@ -107,6 +124,78 @@ class HistoryTests(unittest.TestCase):
         self.req('stackTrace', False, threadId=2)
         self.req('next', threadId=1)
         self.assertEqual(self.req('rr/timeline')['currentId'], 4)
+
+    def test_source_mapping_and_recorded_timeline_filters(self):
+        self.d.close()
+        self.d = dap.Adapter(self.messages.append)
+        self.addCleanup(self.d.close)
+        self.req('initialize')
+        raw = Path(self.path).with_suffix('.jsonl')
+        def row(file):
+            return json.dumps(dict(file=file, line=5, method='Entry', thread=1, values={},
+                                  callers=[dict(method='Caller', file='/build/lib/M.cs', line=6)]))
+        raw.write_text('\n'.join(map(row, ['/build/src/A.cs', '/build/src2/A.cs', '/build/src/A.cs']))+'\n')
+        store.build_index(raw, self.path)
+        self.req('launch', False, history=self.path, sourceFileMap={'/a':'X:/', '/b':'x:/'})
+        self.req('launch', history=self.path, sourceFileMap={'/build':r'C:\ws', '/build/src/':r'D:\project'})
+        self.req('configurationDone')
+        frames = self.req('stackTrace', threadId=1)['stackFrames']
+        self.assertEqual([f['source']['path'] for f in frames], [r'D:\project\A.cs', r'C:\ws\lib\M.cs'])
+        bp, = self.bps('d:/Project/A.cs', dict(line=5,logMessage='note'))
+        self.assertTrue(bp['verified'])
+        self.assertEqual(self.req('rr/timeline', file='/build/src/A.cs')['hits'][0]['file'], '/build/src/A.cs')
+        self.assertFalse(self.req('rr/timeline', file=r'D:\project\A.cs')['hits'])
+        self.assertEqual(self.req('rr/overview', file='/build/src/A.cs', breakpoints=True, buckets=1)['buckets'][0]['count'], 2)
+        self.req('next', threadId=1)
+        self.assertEqual(self.req('stackTrace', threadId=1)['stackFrames'][0]['source']['path'], r'C:\ws\src2\A.cs')
+        self.req('continue', threadId=1)
+        self.assertEqual(self.messages[0]['body']['source']['path'], r'D:\project\A.cs')
+        self.bps(r'D:\project\A.cs')
+        self.assertEqual(self.req('rr/overview', breakpoints=True, buckets=1)['buckets'][0]['count'], 0)
+
+    def test_real_caller_frames_and_same_thread_depth_navigation(self):
+        self.d.close()
+        raw = Path(self.path).with_suffix('.jsonl')
+        outer = dict(method='Outer', file=None, line=0)
+        mid = dict(method='Middle', file='Frame.cs', line=9)
+        rows = [(1,[outer]), (2,[]), (1,[mid,outer]), (1,None), (1,[outer]), (1,[]), (2,[])]
+        def record(t, frames):
+            r = dict(file='Frame.cs', line=2, method='Leaf', thread=t, values={'v':'42'})
+            if frames is not None:
+                r['callers'] = frames
+            return r
+        with raw.open('w') as f:
+            for t, frames in rows:
+                print(json.dumps(record(t, frames)), file=f)
+            print(json.dumps(dict(record(2, [outer]), callersTruncated=True)), file=f)
+        store.build_index(raw, self.path)
+        self.d = dap.Adapter(self.messages.append)
+        self.addCleanup(self.d.close)
+        self.req('initialize', linesStartAt1=False)
+        self.req('launch', history=self.path)
+        self.req('configurationDone')
+        self.req('next', threadId=1)
+        self.assertEqual(self.req('rr/timeline')['currentId'], 5)
+        self.req('rr/seek', id=3)
+        body = self.req('stackTrace', threadId=1, startFrame=1, levels=1)
+        self.assertEqual(body['totalFrames'], 3)
+        frame, = body['stackFrames']
+        self.assertEqual((frame['name'], frame['source']['path'], frame['line']), ('Middle','Frame.cs',8))
+        caller, = self.req('stackTrace', threadId=1, startFrame=2)['stackFrames']
+        self.assertNotIn('source', caller)
+        self.assertEqual(caller['name'], 'Outer')
+        self.assertFalse(self.req('scopes', frameId=caller['id'])['scopes'])
+        self.req('evaluate', False, frameId=frame['id'], expression='v')
+        self.req('stepOut', threadId=1)
+        self.assertEqual(self.req('rr/timeline')['currentId'], 5)
+        self.req('scopes', False, frameId=caller['id'])
+        self.req('stepOut', threadId=1)
+        self.assertEqual(self.req('rr/timeline')['currentId'], 6)
+        self.req('stepOut', threadId=1)
+        self.assertEqual(self.req('rr/timeline')['currentId'], 6)
+        self.req('rr/seek', id=8)
+        self.assertEqual(self.req('stackTrace', threadId=2)['totalFrames'], 2)
+        self.req('stepOut', False, threadId=2)
 
     def test_timeline_is_filtered_paginated_and_cursor_independent(self):
         first = self.req('rr/timeline', file='A.cs', line=2, variable='n', limit=1)

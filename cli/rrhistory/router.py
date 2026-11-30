@@ -16,7 +16,7 @@ def live(init, launch, stream, out, seq, tool):
             if not msg or not msg.get('success') or msg.get('command') != 'initialize':
                 raise ValueError('live adapter failed initialize')
             seq += 1
-            write_message(out,dict(type='event',seq=seq,event='capabilities',body={'capabilities':dict(supportsLogPoints=False,**msg.get('body',{}))}))
+            write_message(out,dict(type='event',seq=seq,event='capabilities',body={'capabilities':{**dict.fromkeys(('supportsLogPoints','supportsConditionalBreakpoints','supportsHitConditionalBreakpoints','supportsEvaluateForHovers','supportsDelayedStackTraceLoading'),False),**msg.get('body',{})}}))
             write_message(proc.stdin,launch)
             # Child owns subsequent responses/events, including initialized. Keep
             # the sequence monotonic across the handoff (request_seq is unchanged).
