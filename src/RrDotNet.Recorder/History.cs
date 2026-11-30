@@ -13,6 +13,16 @@ public static class History
     // 0: uninitialized, 1: recording, -1: disabled. All transitions happen under Gate.
     private static int state;
     private static bool captureStacks;
+    // At most one idle workspace per process. Oversize records are still written
+    // in full, but pay for their own workspace rather than pinning a high-water mark.
+    private const int MaxCachedCapacity = 16 * 1024;
+    private sealed class Workspace
+    {
+        public readonly ArrayBufferWriter<byte> Buffer = new(512);
+        public readonly Utf8JsonWriter Writer;
+        public Workspace() => Writer = new(Buffer);
+    }
+    private static Workspace? cached;
 
     public static void Hit(string file, int line, string method, string[] names, object?[] values)
         => Hit(file, line, method, names, values, -1);
@@ -28,29 +38,38 @@ public static class History
                 if (state == 0) state = OpenHistory() ? 1 : -1;
                 if (state < 0) return;
 
-                var buffer = new ArrayBufferWriter<byte>();
-                using (var json = new Utf8JsonWriter(buffer))
-                {
-                    json.WriteStartObject();
-                    json.WriteNumber("thread", Environment.CurrentManagedThreadId);
-                    json.WriteNumber("osThread", gettid());
-                    json.WriteString("file", file);
-                    json.WriteNumber("line", line);
-                    json.WriteNumber("ilOffset", ilOffset);
-                    json.WriteString("method", method);
-                    json.WriteStartObject("values");
-                    for (int i = 0; i < Math.Min(names.Length, values.Length); i++)
-                        json.WriteString(names[i], Format(values[i]));
-                    json.WriteEndObject();
-                    if (captureStacks && CallerStack.Capture(method, out bool truncated) is { } callers)
-                        CallerStack.Write(json, callers, truncated);
-                    json.WriteEndObject();
-                }
+                // A monitor is reentrant; lease the pair rather than assuming that
+                // even reflection during optional caller capture cannot reenter Hit.
+                var workspace = cached ?? new Workspace();
+                cached = null;
+                var buffer = workspace.Buffer;
+                var json = workspace.Writer;
+                json.WriteStartObject();
+                json.WriteNumber("thread", Environment.CurrentManagedThreadId);
+                json.WriteNumber("osThread", gettid());
+                json.WriteString("file", file);
+                json.WriteNumber("line", line);
+                json.WriteNumber("ilOffset", ilOffset);
+                json.WriteString("method", method);
+                json.WriteStartObject("values");
+                for (int i = 0; i < Math.Min(names.Length, values.Length); i++)
+                    WriteLocal(json, names[i], values[i]);
+                json.WriteEndObject();
+                if (captureStacks && CallerStack.Capture(method, out bool truncated) is { } callers)
+                    CallerStack.Write(json, callers, truncated);
+                json.WriteEndObject();
+                json.Flush();
                 buffer.GetSpan(1)[0] = (byte)'\n';
                 buffer.Advance(1);
                 nint written = WriteBytes(HistoryFd, buffer.WrittenSpan);
                 if (written != buffer.WrittenCount)
                     Fatal("rr-dotnet: incomplete history write on fd 198; capture aborted\n"u8);
+                if (buffer.Capacity <= MaxCachedCapacity)
+                {
+                    buffer.ResetWrittenCount();
+                    json.Reset(buffer);
+                    cached = workspace;
+                }
             }
             catch (Exception)
             {
@@ -58,6 +77,22 @@ public static class History
                 Volatile.Write(ref state, -1);
             }
         }
+    }
+
+    // Format supported scalar slots into bounded scratch space. Whitelist exact
+    // framework types: an arbitrary ISpanFormattable here could run application code.
+    private static void WriteLocal(Utf8JsonWriter json, string name, object? value)
+    {
+        if (value is int or uint or long or ulong or short or ushort or byte or sbyte or float or double or char)
+        {
+            Span<char> scratch = stackalloc char[32]; // enough for decimal integers and round-trip IEEE values
+            if (((ISpanFormattable)value).TryFormat(scratch, out int n, value is float or double ? "R" : default, CultureInfo.InvariantCulture))
+            {
+                json.WriteString(name, scratch[..n]);
+                return;
+            }
+        }
+        json.WriteString(name, Format(value));
     }
 
     // Only format framework types we know; in particular never dispatch a user's ToString.

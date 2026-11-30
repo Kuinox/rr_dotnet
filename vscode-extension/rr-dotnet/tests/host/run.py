@@ -39,14 +39,30 @@ def main():
         sys.path.insert(0, str(adapters[0]))
         from rrhistory.store import build_index
         build_index(workspace/'hits.jsonl', workspace/'history.sqlite')
+        # This fixture must be captured by the installed command inside VS Code.
+        # Keep portable PDBs and stable source lines so we can inspect a real local.
+        project = workspace/'Managed App'
+        project.mkdir()
+        (project/'Managed.csproj').write_text('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>'
+            '<OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework>'
+            '<DebugType>portable</DebugType></PropertyGroup></Project>')
+        (project/'Program.cs').write_text('int score = 7;\nscore += 5;\nSystem.Console.WriteLine(score);\n')
+        subprocess.run(['dotnet', 'build', 'Managed.csproj', '-c', 'Debug', '--nologo'], cwd=project,
+                       check=True, timeout=120)
         result = temp/'result.json'
-        env = dict(os.environ, RR_TEST_EXT=str(adapters[0].parents[1]), RR_TEST_RESULT=str(result))
+        # Mirror bin/code's desktop launch: retain the caller's CLI PATH (including
+        # private SDK installs) instead of resolving a new login-shell environment.
+        env = dict(os.environ, VSCODE_CLI='1', RR_TEST_EXT=str(adapters[0].parents[1]), RR_TEST_RESULT=str(result))
         for key in ('ELECTRON_RUN_AS_NODE', 'VSCODE_IPC_HOOK_CLI'):
             env.pop(key, None)
         application = [str(a.electron.resolve(strict=True)), *cli[1:]]
-        subprocess.run([*application, '--new-window', '--disable-workspace-trust', '--disable-gpu',
+        host = subprocess.run([*application, '--new-window', '--disable-workspace-trust', '--disable-gpu',
                         '--skip-welcome', '--skip-release-notes', '--extensionDevelopmentPath='+str(here/'probe'),
-                        '--extensionTestsPath='+str(here/'suite.js'), str(workspace)], check=True, env=env, timeout=120)
+                        '--extensionTestsPath='+str(here/'suite.js'), str(workspace)], env=env, timeout=120)
+        if host.returncode:
+            for log in (temp/'profile'/'logs').rglob('*Recording*.log'):
+                print(log.read_text(errors='replace')[-12000:], file=sys.stderr)
+            host.check_returncode()
         if not result.exists():
             raise RuntimeError('VS Code exited without completing extension-host assertions')
         print(result.read_text())

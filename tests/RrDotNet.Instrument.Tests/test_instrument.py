@@ -82,6 +82,28 @@ class InstrumentCli(unittest.TestCase):
                          {'System.Int32 Program::Count(System.Int32)', 'System.Void Program::Fail()'})
         self.assertEqual(sum(h['line'] == 100 for h in hits), 4)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux recorder')
+    def test_large_records_mixed_with_concurrent_small_records(self):
+        stage = self.tmp / 'stress'
+        shutil.copytree(self.clean, stage)
+        run(DOTNET, self.cli, self.clean / self.app.name, stage / self.app.name,
+            '--method', '::Mixed(')
+        history = stage / 'history.jsonl'
+        run(DOTNET, stage / self.app.name, 'stress', env={**os.environ, HISTORY: str(history)})
+        seen = set()
+        with history.open() as stream:
+            for row in map(json.loads, stream):
+                if row['line'] != 700:
+                    continue
+                v = row['values']
+                pair = int(v['worker']), int(v['seq'])
+                self.assertNotIn(pair, seen)
+                seen.add(pair)
+                self.assertEqual(v['number'], '-12.75')
+                self.assertEqual(v['special'], 'é')
+                self.assertEqual(v['text'], 'x' * 200_000 if pair[1] == 0 else 'line\n"')
+        self.assertEqual(seen, {(w, i) for w in range(8) for i in range(30)})
+
     def test_method_filter_rejections(self):
         output = self.tmp / 'no matches' / self.app.name
         for options, expected_code in ((['--method', '::count('], 1), (['--method'], 2),

@@ -62,8 +62,26 @@ internal static class Program
 #line default
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void Mixed(int worker, int seq, string text, double number, char special)
+    {
+#line 700 "RecorderStress.cs"
+        GC.KeepAlive(text);
+#line default
+    }
+
     private static void Main(string[] args)
     {
+        if (args is ["stress"])
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new("fr-FR");
+            System.Threading.Tasks.Parallel.For(0, 8, worker =>
+            {
+                for (int i = 0; i < 30; i++)
+                    Mixed(worker, i, i == 0 ? new string('x', 200_000) : "line\n\"", -12.75, '\u00e9');
+            });
+            return;
+        }
         Console.WriteLine(Count(4));
         Console.WriteLine($"managed thread: {Environment.CurrentManagedThreadId}");
         int seed = NotInitialized(4);

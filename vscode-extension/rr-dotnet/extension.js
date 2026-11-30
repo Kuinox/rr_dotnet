@@ -23,6 +23,7 @@ function liveLauncher(debug, session, platform = process.platform) {
 function activate(context) {
   const vscode = require('vscode');
   register(vscode, context);
+  require('./record').registerRecording(vscode, context);
   const panels = new Map();
   const opened = new Set();
   const supported = session => session?.type === 'rr-dotnet';

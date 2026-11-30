@@ -50,7 +50,31 @@ async function run() {
     await move('stepBack',thread,'step',3);
     const stack = await session.customRequest('stackTrace',thread);
     assert.equal(stack.stackFrames[0].line,3);
-    fs.writeFileSync(process.env.RR_TEST_RESULT,JSON.stringify({vscode:vscode.version,verifiedLine:2,filteredHits:[2,4],stopIds:[1,2,5,4,3],finalStackLine:3}));
+    await vscode.debug.stopDebugging(session);
+    const oldId = session.id;
+    const offset = frames.length;
+    const project = path.join(folder.uri.fsPath, 'Managed App');
+    const app = path.join(project, 'bin', 'Debug', 'net10.0', 'Managed.dll');
+    const output = path.join(folder.uri.fsPath, 'Recorded Bundle');
+    assert.ok(vscode.workspace.isTrusted, 'Recording requires a trusted workspace');
+    assert.ok(fs.statSync(path.join(extension.extensionPath, 'runtime', 'cli', 'rr-dotnet')).isFile());
+    assert.ok(!fs.existsSync(output), 'Recording must create a new bundle');
+    assert.equal(await vscode.commands.executeCommand('rr-dotnet.recordHistory', {app, output, mode:'managed-only'}), true, 'Integrated recording command failed');
+    assert.ok(fs.statSync(path.join(output, 'history.sqlite')).size > 0);
+    await expectFrame(offset, stopped('entry'), 'entry in newly recorded history');
+    assert.notEqual(session.id, oldId);
+    const recordedSource = path.join(project, 'Program.cs');
+    const capture = await query({file:recordedSource, line:3, variable:'score', limit:10});
+    assert.equal(capture.hits.length, 1, 'Expected one hit at WriteLine(score)');
+    const hit = capture.hits[0];
+    assert.equal(hit.values.score, '12');
+    assert.equal(hit.event, null, 'Managed-only capture must not claim an rr event');
+    await move('rr/seek', {id:hit.id}, 'goto', hit.id);
+    const capturedStack = await session.customRequest('stackTrace', {threadId:hit.thread});
+    assert.equal(capturedStack.stackFrames[0].source.path, recordedSource);
+    assert.equal(capturedStack.stackFrames[0].line, 3);
+    fs.writeFileSync(process.env.RR_TEST_RESULT,JSON.stringify({vscode:vscode.version,verifiedLine:2,filteredHits:[2,4],stopIds:[1,2,5,4,3],finalStackLine:3,
+      recorded:{mode:'managed-only',file:'Program.cs',line:3,score:hit.values.score,hit:hit.id}}));
   } finally {
     if (session) await vscode.debug.stopDebugging(session);
     vscode.debug.removeBreakpoints([breakpoint]);

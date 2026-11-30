@@ -18,6 +18,7 @@
   },
   "contributes": {
     "commands": [
+      { "command": "rr-dotnet.recordHistory", "category": "rr .NET", "title": "Record .NET history…", "enablement": "isWorkspaceTrusted && workbenchState != empty" },
       { "command": "rr-dotnet.seekEvent", "category": "rr .NET", "title": "Seek to live rr event…" },
       { "command": "rr-dotnet.openTimeline", "title": "rr .NET: Open Timeline" },
       { "command": "rr-dotnet.openHistory", "category": "rr .NET", "title": "Open indexed history…" }
