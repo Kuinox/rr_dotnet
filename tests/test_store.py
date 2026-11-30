@@ -30,6 +30,14 @@ class StoreTests(unittest.TestCase):
             self.assertEqual([r[0] for r in db.execute('select event from hits order by id')],[100,103])
             with self.assertRaises(sqlite3.OperationalError): db.execute('drop table hits')
 
+    def test_compat_task_is_not_a_history_marker(self):
+        compat=self.dump(1,3,1)
+        compat[2]=b'eax:0x3 ebx:0x1 ecx:0x11000 edx:0x3 edi:0xc6\n'
+        self.assertEqual(list(markers(iter(compat+self.dump(198,32,7)))),[(7,902,32)])
+        compat[2]=compat[2].replace(b'ebx:0x1 ',b'ebx:0xc6 ')
+        with self.assertRaisesRegex(ValueError,'i386 write'):
+            list(markers(iter(compat)))
+
     def test_reject_mismatches_keep_old_index(self):
         self.db.write_bytes(b'KEEP'); valid=(100,902,len(self.raw)); v2=(110,902,len(self.raw))
         for events in [[valid],[valid,v2,v2],[valid,valid],[valid,(110,903,len(self.raw))],[valid,(110,902,len(self.raw)-1)]]:

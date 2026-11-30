@@ -11,7 +11,7 @@ APPLICATION_ID = 0x52524849  # RRHI
 VERSION = 1
 MAX_RECORD = 8 * 1024 * 1024
 HEADER = re.compile(rb"\bglobal_time:(\d+), event:`SYSCALL: write' \(state:EXITING_SYSCALL\) tid:(\d+),")
-REGISTER = re.compile(rb"(?:^|\s)(rdi|rax|rdx):0x([\da-fA-F]+)\b")
+REGISTER = re.compile(rb"(?:^|\s)(rdi|rax|rdx|ebx|eax|edx):0x([\da-fA-F]+)\b")
 
 
 def markers(lines):
@@ -21,7 +21,14 @@ def markers(lines):
         if not m:
             continue
         regs = {k: int(v, 16) for k, v in REGISTER.findall(next(lines, b''))}
-        if len(regs) != 3:
+        if b'rdi' not in regs and all(k in regs for k in (b'ebx', b'eax', b'edx')):
+            # An x86-64 trace may contain an unrelated compat task. In the
+            # i386 write ABI ebx is the descriptor, not rdi or edi. Never
+            # let that task silently satisfy a 64-bit runtime's marker.
+            if regs[b'ebx'] != 198:
+                continue
+            raise ValueError(f'unexpected i386 write to history fd at rr event {int(m[1])}')
+        if not all(k in regs for k in (b'rdi', b'rax', b'rdx')):
             raise ValueError('rr dump: missing x86-64 write registers (unsupported architecture or dump format)')
         if regs[b'rdi'] != 198:
             continue
