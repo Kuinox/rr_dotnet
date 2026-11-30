@@ -43,14 +43,23 @@ Do not emit shell startup banners on stdout: SSH carries binary DAP frames there
 
 ## Package, install and launch
 
-If the default paths do not match your machine, edit `Adapter` (absolute Windows executable) and/or `AdapterArgs` in the appropriate `Replay.pkgdef` section before packaging. Keep the example checkout locations free of spaces to avoid additional command-line quoting. From this directory:
+If the default paths do not match your machine, edit `Adapter` (absolute Windows executable) and/or `AdapterArgs` in the appropriate `Replay.pkgdef` section before packaging. Keep the example checkout locations free of spaces to avoid additional command-line quoting. Building the VSIX requires Python 3.9+, the .NET SDK selected by the repository's `global.json` on `PATH`, and NuGet restore access or a populated cache. Windows builds run Microsoft's VSCT compiler. Linux builds compile the same .NET Framework 4.7.2 package against the VS SDK reference assemblies and embed the checked-in VSCT-compiled menu, verifying its source hash. From this directory:
 
 ```sh
 python test_package.py
 python build_vsix.py
 ```
 
-Copy `dist/rr-dotnet.vsix` to Windows, close Visual Studio, and open it with VSIXInstaller for the VS 2022 instance. Restart VS. The package contains registration only, is unsigned, and may be blocked by local policy. It does not install Python or any backend. To remove it, use **Extensions → Manage Extensions → Installed**.
+If you change `Timeline/Menus.vsct`, build on Windows first, then refresh the checked-in Linux resource and its LF-source checksum. From this directory in PowerShell:
+
+```powershell
+dotnet build Timeline/Timeline.csproj -c Release
+Copy-Item Timeline/obj/Release/net472/Menus.ctmenu Timeline/Precompiled/Menus.ctmenu
+$hash = (Get-FileHash Timeline/Menus.vsct -Algorithm SHA256).Hash.ToLowerInvariant()
+Set-Content -Encoding ascii Timeline/Precompiled/Menus.vsct.sha256 "$hash  Menus.vsct"
+```
+
+Copy `dist/rr-dotnet.vsix` to Windows, close Visual Studio, and open it with VSIXInstaller for the VS 2022 instance. Restart VS. The package contains the debugger registrations and the compiled indexed timeline tool window. It is unsigned and may be blocked by local policy. It does not install Python or any backend. To remove it, use **Extensions → Manage Extensions → Installed**.
 
 Copy the desired JSON file to Windows (examples below use `C:\replay`). In **View → Other Windows → Command Window**, enable logging and run **one** matching launch line:
 
@@ -63,11 +72,19 @@ DebugAdapterHost.Launch /LaunchJson:"C:\replay\launch.live.json" /EngineGuid:"{E
 
 The engine GUID selects the transport, not the JSON `type`. The launch file contains one object, not a VS Code `configurations` array. No F5 project profile, recording command or Attach to Process integration is installed.
 
+## Indexed timeline tool window
+
+Launch **one indexed** session using the local or SSH registration above. Once stopped, open the rr .NET timeline from **View → Other Windows** and connect it to the debugger. Browse pages, filter by recorded file, line or captured variable name, and inspect the full-history overview. Breakpoint-only overview uses the breakpoints already configured in Visual Studio. Reading a page or changing a filter does not move execution. Seek a hit to change the actual debugger cursor, then inspect Call Stack and Locals. Hit IDs and rr event numbers are different; managed-only histories have hit IDs but no rr event numbers.
+
+The pane does not open the SQLite file or spawn another adapter. Both indexed engine registrations load an [`ICustomProtocolExtension`](https://github.com/microsoft/VSDebugAdapterHost/blob/main/src/sample/SampleDebugAdapter.VSIX/CustomProtocolExtension/SampleExtension.cs). It obtains the public host `IProtocolHostOperations` for the running process and sends `rr/timeline`, `rr/overview` and `rr/seek` on that same DAP session. A connection stays bound to its original process and expires when debugging ends. With no indexed session, only live replay, or multiple indexed sessions, the pane cannot connect; it will not silently seek a different session. Closing the pane does not disconnect the debugger. The live DLL engine remains unchanged and has no indexed timeline.
+
 ## Verification and limits
 
-Run `python -m unittest discover -v` here from the checkout. The tests check the packaged manifest, all three engine commands, and the documented GUID/sample pairs. A stdio test indexes a one-hit fixture, launches the unified CLI with the history's absolute path, and checks the recorded thread and source frame. These checks do not exercise Windows VSIXInstaller, the VS UI or a remote rr replay.
+Run `python -m unittest discover -v` here to check the packaged assets, registrations/commands, documented GUID/sample pairs and indexed launch. Run `python ProtocolSmoke/run.py` for the [SDK wire integration test](ProtocolSmoke/README.md). It drives one real `cli/rr-dotnet dap` process with Microsoft's `DebugProtocolHost` library, substituting only the Visual Studio shell callbacks. It checks that a timeline seek changes the host's stack frame, a host step changes the timeline position, conditional breakpoint counts are correct, and disconnect invalidates the pane connection. Neither test requires or simulates a Windows GUI.
 
-For manual acceptance, try each desired transport. Check **Output → Debug Adapter Host Log** for `initialize`, successful `launch` and an entry stop, then inspect **Threads**, **Call Stack**, and **Locals**. If initialization fails, check Python/CLI paths or SSH startup. If launch fails, verify the path on the adapter machine, and for live replay check the DAC and rr compatibility. Stop debugging and check for orphaned remote processes after a broken connection. Disable verbose logging with `DebugAdapterHost.Logging /Off`; logs can contain paths and values. Recorded paths may not resolve on Windows; VS reverse-action UI and source navigation are not guaranteed.
+For manual acceptance, try each desired transport. Check **Output → Debug Adapter Host Log** for `initialize`, successful `launch` and an entry stop, then inspect **Threads**, **Call Stack**, and **Locals**. If initialization fails, check Python/CLI paths or SSH startup. If launch fails, verify the path on the adapter machine, and for live replay check the DAC and rr compatibility. Stop debugging and check for orphaned remote processes after a broken connection. Disable verbose logging with `DebugAdapterHost.Logging /Off`; logs can contain paths and values. Recorded paths may not resolve on Windows; for indexed launches, configure [`sourceFileMap`](../../docs/history-source-paths.md). Timeline filters always use recorded paths. VS reverse-action UI and source navigation are not guaranteed.
+
+**Windows GUI acceptance gate:** In VS 2022 x64, install the VSIX, open the pane from View → Other Windows, launch the local indexed example with a multi-hit fixture and connect. Check that filter/paging never moves the selected debug frame, a timeline seek updates the Call Stack and Locals, and a normal debug step updates the pane's position. Repeat over the indexed SSH engine, stop and relaunch to verify reconnection, then check that the live engine still launches and is not offered as an indexed session. Cross-compilation and wire tests cannot certify VSIXInstaller, in-process host activation, docking, or shell refresh behavior.
 
 ## API references
 

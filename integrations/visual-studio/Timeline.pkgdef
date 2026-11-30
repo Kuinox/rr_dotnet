@@ -1,0 +1,15 @@
+; Classic managed package; VS loads it on demand when its command is invoked.
+[$RootKey$\Packages\{F53BEB3B-1CEE-4F7B-B6B7-07D4F1A5DCA5}]
+@="rr .NET Timeline"
+"InprocServer32"="$WinDir$\SYSTEM32\MSCOREE.DLL"
+"Class"="RrDotNet.VisualStudio.TimelinePackage"
+"Assembly"="RrDotNet.VisualStudio"
+"CodeBase"="$PackageFolder$\RrDotNet.VisualStudio.dll"
+"AllowsBackgroundLoading"=dword:00000001
+
+[$RootKey$\Menus]
+"{F53BEB3B-1CEE-4F7B-B6B7-07D4F1A5DCA5}"=", Menus.ctmenu, 1"
+
+[$RootKey$\ToolWindows\{FEA3257C-F023-40BD-A726-57956642D4CE}]
+@="{F53BEB3B-1CEE-4F7B-B6B7-07D4F1A5DCA5}"
+"Name"="rr .NET Timeline"

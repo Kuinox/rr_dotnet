@@ -32,6 +32,15 @@ env -u RR_PASSENGER_TRACE RR_PASSENGER_ADAPTER="$RR_ROOT/cli/rr-dotnet" \
 
 Select **Run → Open rr Replay**. Passenger starts `/absolute/path/to/cli/rr-dotnet dap` with redirected stdin/stdout, then sends `launch` with `{"history":"/absolute/path/to/history.sqlite"}`. No shell command is taken from the solution. The history must already have been indexed; the launch does not record or build the program. Inspect threads, frames and captured variables in the Debug tab. Use **Step Into**, **Step Back**, or a source breakpoint with **Resume Program** / **Reverse Continue**. Reverse actions are enabled only for a paused replay whose adapter advertised `supportsStepBack`.
 
+## Browse the indexed timeline
+
+With an indexed replay paused, choose **Run → rr Timeline**. The **Replay Timeline** dialog uses the open replay session's existing DAP connection: it never opens the SQLite file itself or launches another adapter.
+
+* **Previous page / Next page** browse up to 100 hits at a time without moving the debugger. The arrow marks the current hit when it appears on that page. Select a row to inspect its thread and captured values.
+* Enter an exact recorded **Source file** path, a positive **Line**, or an exact captured **Variable** name, then press Enter or **Apply filters**. Nonempty filters are combined; clearing them and applying returns to the full history. Applying filters starts at the first matching page.
+* **Breakpoint density** shows matching breakpoint hits over the recording, not just the visible page. Set a source breakpoint in Passenger to populate it. Hover over a bucket for its hit-ID range and count. No bound breakpoints means zero density, not an empty timeline.
+* **Seek to selected hit** moves the debugger to that hit and closes the dialog. Closing without seeking leaves the current stop unchanged. This action is unavailable in live rr and ordinary debug sessions.
+
 ## Optional: live rr trace (Linux)
 
 Run `./scripts/build.sh` from the rr_dotnet checkout with its repo SDK first. Put `dotnet` on Passenger's PATH and point the integration at the **published DLL**:
@@ -48,6 +57,6 @@ The same menu action runs `dotnet /absolute/path/to/dist/RrDotNet.Dap/RrDotNet.D
 ## Limits and verification
 
 * Restart the patched IDE to change inputs. Exactly one input variable must be set. Paths are literal absolute paths; the history CLI must be executable, or for live replay the adapter DLL must be readable. Launch from a trusted shell/environment.
-* Open matching source at its recorded path for source navigation. Ordinary source breakpoints are forwarded; binding, available values and step granularity depend on the selected adapter. Indexed steps move between captured hits, not arbitrary machine instructions. No Passenger-specific Hot Reload, expression execution, exception/function/data breakpoint handling, recording UI, or custom history/timeline pane is added.
+* Open matching source at its recorded path for source navigation. Ordinary source breakpoints are forwarded; binding, available values and step granularity depend on the selected adapter. Indexed steps move between captured hits, not arbitrary machine instructions. No Passenger-specific Hot Reload, expression execution, exception/function/data breakpoint handling, or recording UI is added.
 * Headless smoke test (Python 3, .NET 10 SDK, Git): from rr_dotnet run `python3 integrations/passenger/smoke.py /path/to/passenger`. This checks the patch applies to a clean copy of the pin, compiles the patch's actual launcher, tests ambiguous inputs and trace arguments, and exercises the indexed launcher against the real CLI over stdio (initialize, launch, configurationDone, threads, forward/reverse, disconnect).
-* The full pinned solution built on Linux with SDK 11.0.100: zero warnings and errors, no diagnostic suppressions. In a separate real-GUI check of the launcher before the style-only corrections, an indexed replay moved from `Program.cs:3` to `:5` with Step Into and back to `:3` with Step Back. See [GUI acceptance and reproduction](GUI-ACCEPTANCE.md) for the distinction between the two runs. Live rr replay, reverse-continue to a breakpoint, and a regular F5 launch were not verified in that GUI check.
+* The full pinned solution built on Linux with SDK 11.0.100: zero warnings and errors, no diagnostic suppressions. The real GUI passed indexed timeline paging, combined filtering, breakpoint density and seek, including editor and captured-variable refresh. An earlier launcher check also verified Step Into and Step Back. See [GUI acceptance, screenshot and reproduction](GUI-ACCEPTANCE.md). Live rr replay, reverse-continue to a breakpoint, and a regular F5 launch were not verified in that GUI check.

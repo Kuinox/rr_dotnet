@@ -1,5 +1,6 @@
 [$RootKey$\AD7Metrics\Engine\{03F3D4F5-A6C7-4697-90F1-C71170DB3CE7}]
 "Name"="rr .NET indexed history"
+"CustomProtocolExtension"="{A9FCBA58-58B9-4B06-A484-7BF7E59DE877}"
 "CLSID"="{DAB324E9-7B35-454C-ACA8-F6BB0D5C8673}"
 "AlwaysLoadLocal"=dword:00000001
 "AddressBP"=dword:00000000
@@ -26,6 +27,7 @@
 
 [$RootKey$\AD7Metrics\Engine\{2B1E4FFC-3AD2-484E-91DB-5BD29E59076C}]
 "Name"="rr .NET indexed history (Windows local)"
+"CustomProtocolExtension"="{A9FCBA58-58B9-4B06-A484-7BF7E59DE877}"
 "CLSID"="{DAB324E9-7B35-454C-ACA8-F6BB0D5C8673}"
 "AlwaysLoadLocal"=dword:00000001
 "AddressBP"=dword:00000000
@@ -36,3 +38,8 @@
 "Language"="Managed (.NET)"
 "Adapter"="C:\rr-dotnet\.venv\Scripts\python.exe"
 "AdapterArgs"="C:\rr-dotnet\cli\rr-dotnet dap"
+
+[$RootKey$\CLSID\{A9FCBA58-58B9-4B06-A484-7BF7E59DE877}]
+"Assembly"="RrDotNet.VisualStudio"
+"Class"="RrDotNet.VisualStudio.IndexedProtocolExtension"
+"CodeBase"="$PackageFolder$\RrDotNet.VisualStudio.dll"

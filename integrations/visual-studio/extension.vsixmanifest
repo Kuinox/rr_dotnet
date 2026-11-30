@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Id="rr-dotnet.VisualStudio.Replay" Version="0.2.0" Language="en-US" Publisher="rr-dotnet" />
+    <Identity Id="rr-dotnet.VisualStudio.Replay" Version="0.3.0" Language="en-US" Publisher="rr-dotnet" />
     <DisplayName>rr .NET replay</DisplayName>
-    <Description xml:space="preserve">Inspect SQLite histories locally or over SSH, or replay Linux rr traces, using Visual Studio's Debug Adapter Host.</Description>
+    <Description xml:space="preserve">Browse indexed replay history in the Timeline tool window, or debug local histories and remote rr sessions with Visual Studio's Debug Adapter Host.</Description>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[17.0,18.0)">
@@ -13,6 +13,7 @@
   <Dependencies />
   <Assets>
     <Asset Type="Microsoft.VisualStudio.VsPackage" Path="Replay.pkgdef" />
+    <Asset Type="Microsoft.VisualStudio.VsPackage" Path="Timeline.pkgdef" />
   </Assets>
   <Prerequisites>
     <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.0,18.0)" DisplayName="Visual Studio core editor" />

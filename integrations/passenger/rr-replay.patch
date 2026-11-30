@@ -1,5 +1,5 @@
 diff --git a/src/Passenger.App/Debugging/DebugController.cs b/src/Passenger.App/Debugging/DebugController.cs
-index 939889b..a1486bf 100644
+index 939889b..74d45df 100644
 --- a/src/Passenger.App/Debugging/DebugController.cs
 +++ b/src/Passenger.App/Debugging/DebugController.cs
 @@ -722,6 +722,21 @@ public sealed class DebugController : IDisposable
@@ -24,7 +24,7 @@ index 939889b..a1486bf 100644
      /// <summary>The column (from one) a line (from zero) asks the debugger for, in the file's text (an open file's as it is
      /// now, else as saved): in Avalonia XAML, its attribute's (the one at <paramref name="place"/>, from zero) or its line's
      /// first name's; in C#, a lambda's body's for a breakpoint inside it (at <paramref name="place"/>), else where the line's
-@@ -1883,6 +1898,11 @@ public sealed class DebugController : IDisposable
+@@ -1883,6 +1898,18 @@ public sealed class DebugController : IDisposable
              }
              IdeErrors.Observe(d.ResumeAsync(session => session.ContinueAsync(), "resume"));
          }, (d, c) => d.IsDebugging ? d.NotPaused() : actions.WhyNot(AppActions.Debug, c), new("Run", 1, 0));
@@ -33,11 +33,18 @@ index 939889b..a1486bf 100644
 +            (d, _) => d.NotPaused() ?? (d.Session!.CanReverse ? null : "This adapter cannot step back"), new("Run", 1, 30));
 +        Add("rr.reverseContinue", "Reverse Continue", (d, _) => IdeErrors.Observe(d.ResumeAsync(s => s.ReverseContinueAsync(), "reverse continue")),
 +            (d, _) => d.NotPaused() ?? (d.Session!.CanReverse ? null : "This adapter cannot reverse"), new("Run", 1, 31));
++        Add("rr.timeline", "rr Timeline", (d, _) =>
++        {
++            if (d.Session is { CanOpenTimeline: true } session && Avalonia.Controls.TopLevel.GetTopLevel(d.editors) is Avalonia.Controls.Window owner)
++            {
++                IdeErrors.Observe(new RrTimelineWindow(session).ShowDialog(owner));
++            }
++        }, (d, _) => d.NotPaused() ?? (d.Session!.CanOpenTimeline ? null : "The timeline requires an indexed rr replay"), new("Run", 1, 32));
          Add(AppActions.Pause, "Pause Program", (d, c) => IdeErrors.Observe(d.Session!.PauseAsync()),
              (d, _) => d.NotLive() ?? d.Session!.State switch
              {
 diff --git a/src/Passenger.App/Debugging/DebugSession.cs b/src/Passenger.App/Debugging/DebugSession.cs
-index 5454f4e..2ee0741 100644
+index 5454f4e..3661b94 100644
 --- a/src/Passenger.App/Debugging/DebugSession.cs
 +++ b/src/Passenger.App/Debugging/DebugSession.cs
 @@ -172,7 +172,7 @@ public sealed class DebugSession
@@ -64,14 +71,49 @@ index 5454f4e..2ee0741 100644
          {
              JoinBreakpoints();
          }
-@@ -485,17 +491,26 @@ public sealed class DebugSession
+@@ -485,17 +491,61 @@ public sealed class DebugSession
      private static Func<Task<AdapterEnd>> OwnAdapter(AdapterPlace? place, bool elsewhere) =>
          async () => new ProcessEnd(await ChildProcesses.StartAsync(AdapterStart(place, elsewhere)));
  
 +    internal static Task<DebugSession> ReplayAsync(RrReplay replay, BreakpointStore breakpoints, BuiltLines lines, Action<string> log,
 +        Action<OutputEvent> output, Action<DebugSession> starting) => StartAsync(
 +            async () => new ProcessEnd(await ChildProcesses.StartAsync(replay.Start)), replay.Input, DapCommands.Launch, replay.Arguments,
-+            breakpoints, lines, log, output, null, null, starting, elsewhere: false, place: null, replay: true);
++            breakpoints, lines, log, output, null, null, starting, elsewhere: false, place: null, replay: true,
++            indexedReplay: replay.Start.ArgumentList.FirstOrDefault() == "dap");
++
++    private bool IndexedReplay { get; init; }
++    internal bool CanOpenTimeline => IndexedReplay && State == DebugState.Paused && disconnected is null;
++
++    internal async Task<JsonElement> TimelineRequestAsync(string command, object arguments)
++    {
++        UiThread.Check();
++        if (!CanOpenTimeline || stoppedAt is not { } at)
++        {
++            throw new InvalidOperationException("The timeline requires a paused indexed rr replay");
++        }
++        if (command is "rr/timeline" or "rr/overview")
++        {
++            return await connection.RequestAsync<JsonElement>(command, arguments);
++        }
++        if (command != "rr/seek")
++        {
++            throw new ArgumentException("Unknown timeline request", nameof(command));
++        }
++
++        // Seeking invalidates frames just like a step. Only the stopped event establishes the new stop.
++        int stop = stops;
++        AgentDrives = AgentsFlow;
++        SetState(DebugState.Running);
++        try
++        {
++            return await connection.RequestAsync<JsonElement>(command, arguments);
++        }
++        catch (DapException) when (stops == stop && State == DebugState.Running && disconnected is null)
++        {
++            TakeStop(at);
++            throw;
++        }
++    }
 +
 +    public bool CanReverse { get; private set; }
 +    public Task StepBackAsync() => Resume("stepBack");
@@ -83,17 +125,17 @@ index 5454f4e..2ee0741 100644
      private static async Task<DebugSession> StartAsync(Func<Task<AdapterEnd>> start, string program, string request, object arguments, BreakpointStore breakpoints, BuiltLines lines,
          Action<string> log, Action<OutputEvent> output, Func<RunInTerminalArguments, Task<Run.TerminalRun>>? runInTerminal, Func<string, int, string?, int?, int?>? columns,
 -        Action<DebugSession>? starting, bool elsewhere, AdapterPlace? place, bool quiet = false, DebugEngine engine = DebugEngine.Managed)
-+        Action<DebugSession>? starting, bool elsewhere, AdapterPlace? place, bool quiet = false, DebugEngine engine = DebugEngine.Managed, bool replay = false)
++        Action<DebugSession>? starting, bool elsewhere, AdapterPlace? place, bool quiet = false, DebugEngine engine = DebugEngine.Managed, bool replay = false, bool indexedReplay = false)
      {
          UiThread.Check();
          // A Stop meanwhile finds the tab still opening, which its session closes.
          AdapterEnd adapter = await start();
 -        DebugSession session = new(adapter, breakpoints, lines, log, output, columns, elsewhere, place, quiet, engine) { Program = program, Attached = request == DapCommands.Attach };
-+        DebugSession session = new(adapter, breakpoints, lines, log, output, columns, elsewhere, place, quiet, engine, replay) { Program = program, Attached = request == DapCommands.Attach };
++        DebugSession session = new(adapter, breakpoints, lines, log, output, columns, elsewhere, place, quiet, engine, replay) { Program = program, IndexedReplay = indexedReplay, Attached = request == DapCommands.Attach };
          IdeLog.Write(IdeLog.Debugger, $"[{session.connection.Name}] {request} {program}");
          if (runInTerminal is not null)
          {
-@@ -515,7 +530,7 @@ public sealed class DebugSession
+@@ -515,7 +565,7 @@ public sealed class DebugSession
              {
                  ClientId = "passenger",
                  ClientName = "Passenger",
@@ -102,7 +144,7 @@ index 5454f4e..2ee0741 100644
                  LinesStartAt1 = true,
                  ColumnsStartAt1 = true,
                  PathFormat = "path",
-@@ -525,6 +540,42 @@ public sealed class DebugSession
+@@ -525,6 +575,42 @@ public sealed class DebugSession
              session.DataBreakpointsUnavailable = capabilities.SupportsDataBreakpoints == true ? null
                  : capabilities.DataBreakpointsUnavailable ?? "The debugger sets no data breakpoints";
              session.MovesNextStatement = capabilities.SupportsGotoTargetsRequest == true;
@@ -188,5 +230,275 @@ index 0000000..a0811c9
 +        }
 +        start.ArgumentList.Add(adapter);
 +        return new(input, start, new { trace = input, @event = env("RR_PASSENGER_EVENT") ?? "5000" });
++    }
++}
+diff --git a/src/Passenger.App/Debugging/RrTimelineWindow.cs b/src/Passenger.App/Debugging/RrTimelineWindow.cs
+new file mode 100644
+index 0000000..7003f7d
+--- /dev/null
++++ b/src/Passenger.App/Debugging/RrTimelineWindow.cs
+@@ -0,0 +1,264 @@
++using System.Globalization;
++using System.Text.Json;
++using Avalonia;
++using Avalonia.Controls;
++using Avalonia.Controls.Primitives;
++using Avalonia.Input;
++using Avalonia.Layout;
++using Avalonia.Media;
++using Passenger.Core;
++using Passenger.Dap;
++
++namespace Passenger.App.Debugging;
++
++/// <summary>Browses indexed source hits without moving replay until the user seeks to one.</summary>
++public sealed class RrTimelineWindow : IdeWindow
++{
++    private const int PageSize = 100;
++    private const int BucketCount = 64;
++    private readonly DebugSession session;
++    private readonly TextBox file = SearchBox.InPopup("Source file", "Exact recorded file path");
++    private readonly TextBox line = SearchBox.InPopup("Source line", "Any line");
++    private readonly TextBox variable = SearchBox.InPopup("Captured variable", "Exact variable name");
++    private readonly ListBox hits = new();
++    private readonly TextBlock details = new() { TextWrapping = TextWrapping.Wrap };
++    private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
++    private readonly TextBlock densityTitle = new() { Classes = { StyleClasses.Strong } };
++    private readonly UniformGrid density = new() { Rows = 1, Height = 30 };
++    private readonly Button previous = new() { Content = "Previous page" };
++    private readonly Button next = new() { Content = "Next page" };
++    private readonly Button seek = new() { Content = "Seek to selected hit", Classes = { StyleClasses.Primary } };
++    private readonly Grid page;
++    private readonly Stack<long> earlier = new();
++    private Dictionary<string, object> filters = new(StringComparer.Ordinal);
++    private long first;
++    private long after;
++    private long last;
++    private bool more;
++    private bool busy;
++    private bool closed;
++
++    public RrTimelineWindow(DebugSession session)
++    {
++        this.session = session;
++        Title = "Replay Timeline";
++        Width = DialogWidths.Workspace;
++        Height = 600;
++        MinWidth = 570;
++        MinHeight = 440;
++        WindowStartupLocation = WindowStartupLocation.CenterOwner;
++
++        Button apply = new() { Content = "Apply filters", VerticalAlignment = VerticalAlignment.Bottom };
++        apply.Click += (_, _) => ApplyFilters();
++        Grid fields = new() { ColumnDefinitions = new ColumnDefinitions("2*,90,*,Auto"), ColumnSpacing = Gaps.Normal };
++        Control[] inputs = [Field("Source file", file), Field("Line", line), Field("Variable", variable), apply];
++        for (int i = 0; i < inputs.Length; i++)
++        {
++            Grid.SetColumn(inputs[i], i);
++            fields.Children.Add(inputs[i]);
++        }
++        fields.KeyDown += (_, e) =>
++        {
++            if (e.Key == Key.Enter)
++            {
++                ApplyFilters();
++                e.Handled = true;
++            }
++        };
++        previous.Click += (_, _) => Browse(false);
++        next.Click += (_, _) => Browse(true);
++        seek.Click += (_, _) => SeekSelected();
++        hits.SelectionChanged += (_, _) => SelectionChanged();
++        StackPanel navigation = new() { Orientation = Orientation.Horizontal, Spacing = Gaps.Normal, Children = { previous, next } };
++        page = new Grid
++        {
++            [DialogFooter.InsetProperty] = true,
++            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,*,Auto,Auto"),
++            RowSpacing = Gaps.Normal,
++        };
++        status.VerticalAlignment = VerticalAlignment.Center;
++        DockPanel.SetDock(navigation, Dock.Right);
++        Control[] sections = [fields, new StackPanel { Spacing = Gaps.Tight, Children = { densityTitle, density } }, new TextBlock { Text = "Recorded source hits", Classes = { StyleClasses.Strong } },
++            new Border { Classes = { StyleClasses.Framed }, Child = hits }, new ScrollViewer { MaxHeight = 85, Content = details },
++            new DockPanel { Children = { navigation, status } }];
++        for (int i = 0; i < sections.Length; i++)
++        {
++            Grid.SetRow(sections[i], i);
++            page.Children.Add(sections[i]);
++        }
++        Content = DialogFooter.Page(page, DialogFooter.Bar(DialogFooter.Of(seek, DialogFooter.Cancel(Close, "Close"))));
++        densityTitle.Text = "Breakpoint density";
++        UpdateButtons();
++        Opened += (_, _) => ApplyFilters();
++        Closed += (_, _) => closed = true;
++    }
++
++    private static StackPanel Field(string title, Control field) => new()
++    {
++        Spacing = Gaps.Tight,
++        Children = { new TextBlock { Text = title }, field },
++    };
++
++    private void ApplyFilters()
++    {
++        Dictionary<string, object> requested = new(StringComparer.Ordinal);
++        if (file.Text is { Length: > 0 } path)
++        {
++            requested["file"] = path;
++        }
++        if (variable.Text is { Length: > 0 } name)
++        {
++            requested["variable"] = name;
++        }
++        if (!string.IsNullOrWhiteSpace(line.Text))
++        {
++            if (!int.TryParse(line.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int number) || number < 1)
++            {
++                status.Text = "Enter a positive source line, or leave it blank.";
++                line.Focus();
++                return;
++            }
++            requested["line"] = number;
++        }
++        IdeErrors.Observe(RequestAsync("Loading timeline…", async () =>
++        {
++            Dictionary<string, object> overview = new(requested) { ["breakpoints"] = true, ["buckets"] = BucketCount };
++            JsonElement summary = await session.TimelineRequestAsync("rr/overview", overview);
++            if (!closed && await LoadPageAsync(requested, 0))
++            {
++                filters = requested;
++                earlier.Clear();
++                ShowDensity(summary);
++                ShowPageNumber();
++            }
++        }));
++    }
++
++    private void Browse(bool forward)
++    {
++        long cursor = forward ? last : earlier.Peek();
++        long from = after;
++        IdeErrors.Observe(RequestAsync("Loading hits…", async () =>
++        {
++            if (await LoadPageAsync(filters, cursor))
++            {
++                if (forward)
++                {
++                    earlier.Push(from);
++                }
++                else
++                {
++                    earlier.Pop();
++                }
++                ShowPageNumber();
++            }
++        }));
++    }
++
++    private async Task<bool> LoadPageAsync(Dictionary<string, object> applied, long cursor)
++    {
++        Dictionary<string, object> args = new(applied) { ["after"] = cursor, ["limit"] = PageSize };
++        JsonElement response = await session.TimelineRequestAsync("rr/timeline", args);
++        if (closed)
++        {
++            return false;
++        }
++        long current = Integer(response, "currentId");
++        Hit[] rows = [.. JsonMembers.Items(response, "hits").Select(row => new Hit(row, current))];
++        after = cursor;
++        first = rows.Length == 0 ? cursor : rows[0].Id;
++        last = rows.Length == 0 ? cursor : rows[^1].Id;
++        more = rows.Length > 0 && JsonMembers.Bool(response, "hasMore") == true;
++        hits.ItemsSource = rows;
++        hits.SelectedItem = rows.FirstOrDefault(hit => hit.Id == current) ?? rows.FirstOrDefault();
++        SelectionChanged();
++        return true;
++    }
++
++    private void ShowPageNumber() => status.Text = hits.ItemCount == 0 ? "No hits match these filters." : $"Page {earlier.Count + 1}   ·   Hits #{first}–#{last}";
++
++    private void ShowDensity(JsonElement overview)
++    {
++        JsonElement[] buckets = [.. JsonMembers.Items(overview, "buckets")];
++        long[] counts = [.. buckets.Select(bucket => Integer(bucket, "count"))];
++        long peak = counts.DefaultIfEmpty().Max();
++        densityTitle.Text = $"Breakpoint density   ·   {Numbers.Said(counts.Sum())} matching hits";
++        density.Children.Clear();
++        density.Columns = Math.Max(1, buckets.Length);
++        for (int i = 0; i < buckets.Length; i++)
++        {
++            Border bar = new() { VerticalAlignment = VerticalAlignment.Bottom, Height = counts[i] == 0 ? 2 : Math.Max(3, density.Height * counts[i] / peak) };
++            bar.Bind(Border.BackgroundProperty, bar.GetResourceObservable(counts[i] == 0 ? TokenKeys.Separator : TokenKeys.Accent));
++            Grid cell = new() { Background = Brushes.Transparent, Children = { bar } };
++            ToolTip.SetTip(cell, $"Hits #{Integer(buckets[i], "firstId")}–#{Integer(buckets[i], "lastId")} · {Numbers.Said(counts[i])} breakpoint hits");
++            density.Children.Add(cell);
++        }
++    }
++
++    private void SelectionChanged()
++    {
++        details.Text = hits.SelectedItem is Hit hit ? hit.Detail : "";
++        UpdateButtons();
++    }
++
++    private void UpdateButtons()
++    {
++        previous.IsEnabled = !busy && earlier.Count > 0;
++        next.IsEnabled = !busy && more;
++        seek.IsEnabled = !busy && hits.SelectedItem is Hit;
++    }
++
++    private void SeekSelected()
++    {
++        if (hits.SelectedItem is Hit hit)
++        {
++            IdeErrors.Observe(RequestAsync("Seeking…", async () =>
++            {
++                await session.TimelineRequestAsync("rr/seek", new Dictionary<string, object> { ["id"] = hit.Id });
++                if (!closed)
++                {
++                    Close();
++                }
++            }));
++        }
++    }
++
++    private async Task RequestAsync(string message, Func<Task> request)
++    {
++        if (closed || busy)
++        {
++            return;
++        }
++        busy = true;
++        page.IsEnabled = false;
++        UpdateButtons();
++        status.Text = message;
++        try
++        {
++            await request();
++        }
++        catch (Exception error) when (error is DapException or IOException or InvalidOperationException or TimeoutException or OperationCanceledException)
++        {
++            status.Text = error.Message;
++        }
++        finally
++        {
++            busy = false;
++            page.IsEnabled = true;
++            UpdateButtons();
++        }
++    }
++
++    private static long Integer(JsonElement row, string member) =>
++        JsonMembers.Value(row, member) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt64(out long number)
++            ? number : throw new InvalidOperationException($"The replay adapter returned an invalid {member}.");
++
++    private sealed class Hit(JsonElement row, long current)
++    {
++        public long Id { get; } = Integer(row, "id");
++
++        public override string ToString() => $"{(Id == current ? "▶ " : "")}#{Id}   {JsonMembers.Text(row, "file")}:{Integer(row, "line")}   ·   {JsonMembers.Text(row, "method")}";
++
++        public string Detail => $"Thread {Integer(row, "thread")}   ·   Captured values: {JsonMembers.Object(row, "values")}";
 +    }
 +}

@@ -12,6 +12,8 @@ The indexed and native paths have independent gates. A managed-only run is not e
 - [x] Patched Passenger GUI: a real indexed debug session stepped forward and backward, with the editor and stack following. The pinned full solution builds without diagnostic suppressions. [Acceptance details](../integrations/passenger/GUI-ACCEPTANCE.md).
 - [ ] Exercise the three packaged VS engines on Windows Visual Studio 2022. Local package/stdio tests cannot exercise Windows VSIXInstaller or the Windows GUI.
 - [ ] Exercise the Rider timeline dialog and reverse navigation in an activated, consented Rider profile. Rider 2025.2.4 loaded both plugins, but the disposable GUI run stopped at the user agreement. [Acceptance details](../integrations/rider/acceptance/gui-2025.2.4.md).
-- [ ] Feature parity: VS Code and Rider have timeline UIs. Rider's packaged protocol path was smoke-tested; its dialog still needs interactive IDE acceptance. Visual Studio and Passenger do not yet have equivalent panels. Live CLRMD offers frame/root inspection and lazy object/array expansion (tested with a real Linux child), not full C# expression evaluation, variable mutation or complete logical async stacks. Do not advertise these as implemented.
+- [x] Dedicated indexed timeline UIs in all four integrations. Passenger's GUI test filtered and paged hits, inspected breakpoint density, and sought from its timeline to the selected source/locals. Visual Studio uses the active debugger session for its tool window; installation/UI remain inside the Windows gate above.
+
+**Scope limits:** live CLRMD offers frame/root inspection and lazy object/array expansion (tested with a real Linux child), not arbitrary C# expression evaluation, variable mutation or complete logical async stacks. These are not claimed features.
 
 No marketplace publishing, merge, elevated host permissions or kernel configuration changes are needed for the offline tests.
