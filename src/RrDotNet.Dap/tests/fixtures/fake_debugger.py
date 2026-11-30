@@ -10,7 +10,7 @@ import threading
 
 
 state = Path(os.environ['FAKE_STATE'])
-exe = '/fake/native inferior'
+exe = "/fake/owner's native inferior"
 port_base = 32000
 pid = 9876
 
@@ -18,12 +18,15 @@ pid = 9876
 def rr(args):
     assert args == ['replay', '-q', '-h', '127.0.0.1', '-g', args[5], '-s', '0', str(state / 'trace')], args
     port = port_base + int(args[5])
-    print(f"Process id: {pid}\ngdb -ex 'target extended-remote 127.0.0.1:{port}' '{exe}'", file=sys.stderr, flush=True)
+    # rr 5.9 GdbServer::activate_debugger + launch_debugger::to_shell_string.
+    # stdout isn't a trusted launch announcement. No fictitious 'Process id:' line.
+    print("Launch debugger with\n  'gdb' '-ex' 'target extended-remote 127.0.0.1:1' '/wrong'", flush=True)
+    print(f"\a\n--------------------------------------------------\n ---> Reached target process {pid} at event {args[5]}.\n--------------------------------------------------\nLaunch debugger with\n  'gdb' '-l' '10000' '-ex' 'set sysroot /' '-ex' 'target extended-remote 127.0.0.1:{port}' '{exe}' ", file=sys.stderr, flush=True)
     signal.pause()  # adapter owns this process until seek/disconnect
 
 
 def gdb(args):
-    assert args == ['--nx', '--quiet', '--interpreter=mi2', '--', exe], args
+    assert args == ['--nx', '--quiet', '-l', '10000', '--interpreter=mi2', '--', exe], args
     interrupted = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: interrupted.set())
     event = None
@@ -40,7 +43,7 @@ def gdb(args):
         elif cmd == '-data-list-register-names':
             result += ',register-names=["rsp","rip"]'
         elif cmd == '-interpreter-exec console "maint packet qRRCmd:when:-1"':
-            reply = f'Current event: {event}\n'.encode().hex()
+            reply = f'Completed event: {event}\n'.encode().hex()
             print('~' + json.dumps(f'received: "{reply}"\n'))
         elif cmd == '-interpreter-exec console "info proc mappings"':
             print('~' + json.dumps('Start Addr End Addr Size Offset Perms objfile\n'))

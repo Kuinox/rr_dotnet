@@ -19,12 +19,20 @@ internal static class DebuggerProcess
     }
 }
 
-internal sealed class RrReplaySession(Process process, string executablePath, int port, int recordedProcessId) : IDisposable
+internal sealed class RrReplaySession(Process process, string executablePath, int port) : IDisposable
 {
     private Process? _process = process;
     public string ExecutablePath { get; } = executablePath;
     public int Port { get; } = port;
-    public int RecordedProcessId { get; } = recordedProcessId;
+    // rr 5.9 to_shell_string wraps every argument in single quotes but does NOT
+    // escape quotes inside names. rr 5.7 prints the final executable verbatim.
+    // This is a diagnostic, not a shell command. Never execute or unescape it.
+    internal static (string Exe, int Port)? ParseLaunchLine(string line)
+    {
+        var m = Regex.Match(line, @"^\s*(?:'gdb'|gdb)\s+.*?'target extended-remote 127\.0\.0\.1:(\d+)'\s+(?:'(?<exe>/.*)'\s*|(?<exe>/.*))$");
+        return m.Success && ushort.TryParse(m.Groups[1].Value, out var port) && port != 0
+            ? (m.Groups["exe"].Value, port) : null;
+    }
 
     public static async Task<RrReplaySession> StartAsync(string traceDir, string replayEvent)
     {
@@ -32,43 +40,34 @@ internal sealed class RrReplaySession(Process process, string executablePath, in
         foreach (var arg in new[] { "replay", "-q", "-h", "127.0.0.1", "-g", replayEvent, "-s", "0", Path.GetFullPath(traceDir) }) start.ArgumentList.Add(arg);
         start.Environment["LC_ALL"] = "C";
         var process = new Process { StartInfo = start };
-        var ready = new TaskCompletionSource<(string Exe, int Port, int Pid)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ready = new TaskCompletionSource<(string Exe, int Port)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var log = new StringBuilder();
-        var streams = 2;
-        var pid = 0;
-        void OnLine(object sender, DataReceivedEventArgs e)
+        var awaitingCommand = false;
+        void OnErrorLine(object sender, DataReceivedEventArgs e)
         {
             lock (log)
             {
                 if (ready.Task.IsCompleted) return; // continue draining without buffering replay output
                 if (e.Data is not { } line)
                 {
-                    if (--streams == 0) ready.TrySetException(new IOException($"rr exited before announcing a replay server:\n{log}"));
+                    ready.TrySetException(new IOException($"rr exited before announcing a replay server:\n{log}"));
                     return;
                 }
                 log.AppendLine(line);
                 if (log.Length > 8192) log.Remove(0, log.Length - 8192);
-                var id = Regex.Match(line, @"Process id:\s*(\d+)");
-                if (id.Success) int.TryParse(id.Groups[1].Value, out pid);
-                var match = Regex.Match(line, @"target extended-remote 127\.0\.0\.1:(\d+)");
-                if (match.Success && ushort.TryParse(match.Groups[1].Value, out var port) && port != 0)
-                {
-                    // rr emits shell-quoted arguments, with the executable as the final one.
-                    var tail = line[(match.Index + match.Length)..].TrimEnd();
-                    var exe = Regex.Match(tail, "(?:^|\\s)(?:'(?<path>/(?:[^']|'\\\\'')*)'|(?<path>/\\S+))$");
-                    if (exe.Success) ready.TrySetResult((exe.Groups["path"].Value.Replace("'\\''", "'"), port, pid));
-                }
+                if (awaitingCommand && ParseLaunchLine(line) is {} endpoint) ready.TrySetResult(endpoint);
+                awaitingCommand = line is "Launch debugger with" or "Launch gdb with";
             }
         }
-        process.ErrorDataReceived += OnLine;
-        process.OutputDataReceived += OnLine;
+        process.ErrorDataReceived += OnErrorLine;
+        process.OutputDataReceived += (_, _) => { }; // drain, but never trust program stdout for endpoint discovery
         if (!process.Start()) { process.Dispose(); throw new IOException("Could not start rr"); }
         try
         {
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             var endpoint = await ready.Task.WaitAsync(TimeSpan.FromSeconds(60));
-            return new(process, endpoint.Exe, endpoint.Port, endpoint.Pid);
+            return new(process, endpoint.Exe, endpoint.Port);
         }
         catch { DebuggerProcess.Stop(process); throw; }
     }
@@ -116,7 +115,7 @@ internal sealed class GdbMiClient(Process process) : IDisposable
     public static async Task<GdbMiClient> ConnectAsync(string executablePath, int port)
     {
         var start = new ProcessStartInfo("gdb") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        foreach (var arg in new[] { "--nx", "--quiet", "--interpreter=mi2", "--", executablePath }) start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { "--nx", "--quiet", "-l", "10000", "--interpreter=mi2", "--", executablePath }) start.ArgumentList.Add(arg);
         start.Environment["LC_ALL"] = "C";
         var process = Process.Start(start) ?? throw new IOException("Could not start gdb");
         var client = new GdbMiClient(process);
@@ -209,8 +208,14 @@ internal sealed class GdbMiClient(Process process) : IDisposable
             text = await Packet("7768656e");
             _legacyWhen = true;
         }
-        var number = Regex.Match(text.Trim(), @"^(?:Current|Completed) event:\s*(\d+)$");
-        if (long.TryParse(number.Groups[1].Value, out var value)) return value;
+        var number = Regex.Match(text.Trim(), @"^(Current|Completed) event:\s*(\d+)$");
+        if (long.TryParse(number.Groups[2].Value, out var value))
+        {
+            // 5.7 "Current" is current_trace_frame().time(); 5.9 "Completed"
+            // is that value minus one. -g N waits until the current frame is > N.
+            if (number.Groups[1].Value == "Completed") return value;
+            if (value > 0) return value - 1;
+        }
         throw new InvalidDataException($"Could not query rr event: {text.Trim()}");
 
         async Task<string> Packet(string args)
