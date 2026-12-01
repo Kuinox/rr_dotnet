@@ -14,3 +14,14 @@ The condition grammar is one comparison: `name operator literal`. Names match `[
 An absent name, or non-numeric captured text compared with a number, never matches (even for `!=`). There is no expression execution, C# evaluation, regular-expression matching, or implicit boolean conversion. Conditions are limited to 4096 characters; longer numeric captures are not parsed. Unsupported expressions and hit counts are reported as unverified breakpoints. Counts must be positive decimal integers without leading zeroes, no greater than the number of recorded hits at that location.
 
 The breakpoint-only timeline overview counts each matching hit once even when multiple conditions/logpoints match there. The row timeline remains a view of all hits matching its own file/line/variable filters. These condition and hit-count rules apply to indexed history, not live replay.
+
+## Global breakpoint lane (`rr/overview` pixel mode)
+
+Send `{"breakpoints":true,"pixels":960}` for a 960-pixel plot. `pixels` must be a positive integer no greater than 4096. Unlike the older `buckets` mode, pixel mode **always** covers the entire history and all verified breakpoint/logpoint locations. It ignores table filters, page cursors and `buckets`. The request does not seek or emit log output.
+
+The response contains `firstId`, `lastId`, `currentId`, and `buckets`, in increasing hit-ID order. Each bin covers an inclusive interval (`firstId`, `lastId`) and has an exact `count` of distinct matching hits. It also has:
+
+- `firstHitId`, `lastHitId`: actual matching hit IDs, or `null` for an empty bin.
+- `hitIds`: all matching IDs, sorted, when `count <= 8`. For denser bins the list is empty; draw a density mark and count instead of inferring positions. The endpoints remain real hits.
+
+There are `min(pixels, lastId - firstId + 1)` bins, including empty bins. Use the same global hit-ID scale as the rest of the plot. A query at unchanged width reuses the computed lane across seeks. Resize or refresh after a successful `setBreakpoints` response: that request replaces the source's entire gutter breakpoint set and invalidates the cached result. A UI making concurrent requests should discard replies from an older refresh.

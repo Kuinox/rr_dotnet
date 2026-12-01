@@ -11,7 +11,7 @@ index 613a2b6..b434146 100644
      public const string HideToolWindow = "app.hideToolWindow";
      public const string CloseToolWindow = "app.closeToolWindow";
 diff --git a/src/Passenger.App/Debugging/DebugController.cs b/src/Passenger.App/Debugging/DebugController.cs
-index 939889b..956215e 100644
+index 939889b..cf15e64 100644
 --- a/src/Passenger.App/Debugging/DebugController.cs
 +++ b/src/Passenger.App/Debugging/DebugController.cs
 @@ -289,6 +289,8 @@ public sealed class DebugController : IDisposable
@@ -71,7 +71,7 @@ index 939889b..956215e 100644
                  tab.Session = made;
 +                made.TimelineBreakpointsChanged += (_, _) =>
 +                {
-+                    if (!disposed && Session == made && made.CanOpenTimeline)
++                    if (!disposed && Session == made && made.State == DebugState.Paused)
 +                    {
 +                        TimelineChanged?.Invoke(this, EventArgs.Empty);
 +                    }
@@ -107,7 +107,7 @@ index 939889b..956215e 100644
          view.ShowDetachable(session.Attached && session.State is DebugState.Running or DebugState.Paused);
          // Every stop is new and every run lets the last one's frames and values go: none is asked of again.
 diff --git a/src/Passenger.App/Debugging/DebugSession.cs b/src/Passenger.App/Debugging/DebugSession.cs
-index 5454f4e..ec15ab4 100644
+index 5454f4e..71173b3 100644
 --- a/src/Passenger.App/Debugging/DebugSession.cs
 +++ b/src/Passenger.App/Debugging/DebugSession.cs
 @@ -172,7 +172,7 @@ public sealed class DebugSession
@@ -134,7 +134,7 @@ index 5454f4e..ec15ab4 100644
          {
              JoinBreakpoints();
          }
-@@ -485,17 +491,63 @@ public sealed class DebugSession
+@@ -485,17 +491,65 @@ public sealed class DebugSession
      private static Func<Task<AdapterEnd>> OwnAdapter(AdapterPlace? place, bool elsewhere) =>
          async () => new ProcessEnd(await ChildProcesses.StartAsync(AdapterStart(place, elsewhere)));
  
@@ -144,10 +144,12 @@ index 5454f4e..ec15ab4 100644
 +            breakpoints, lines, log, output, null, null, starting, elsewhere: false, place: null, replay: true,
 +            indexedReplay: replay.Start.ArgumentList.FirstOrDefault() == "dap");
 +
++    private readonly Dictionary<string, object> pendingReplayLines = new(PathNames.Comparer);
++    private bool replayLinesReady;
 +    internal bool IndexedReplay { get; private init; }
 +    internal bool TimelineShown { get; set; }
 +    internal event EventHandler? TimelineBreakpointsChanged;
-+    internal bool CanOpenTimeline => IndexedReplay && State == DebugState.Paused && disconnected is null;
++    internal bool CanOpenTimeline => IndexedReplay && pendingReplayLines.Count == 0 && State == DebugState.Paused && disconnected is null;
 +
 +    internal async Task<JsonElement> TimelineRequestAsync(string command, object arguments)
 +    {
@@ -200,7 +202,7 @@ index 5454f4e..ec15ab4 100644
          IdeLog.Write(IdeLog.Debugger, $"[{session.connection.Name}] {request} {program}");
          if (runInTerminal is not null)
          {
-@@ -515,7 +567,7 @@ public sealed class DebugSession
+@@ -515,7 +569,7 @@ public sealed class DebugSession
              {
                  ClientId = "passenger",
                  ClientName = "Passenger",
@@ -209,7 +211,7 @@ index 5454f4e..ec15ab4 100644
                  LinesStartAt1 = true,
                  ColumnsStartAt1 = true,
                  PathFormat = "path",
-@@ -525,6 +577,42 @@ public sealed class DebugSession
+@@ -525,6 +579,43 @@ public sealed class DebugSession
              session.DataBreakpointsUnavailable = capabilities.SupportsDataBreakpoints == true ? null
                  : capabilities.DataBreakpointsUnavailable ?? "The debugger sets no data breakpoints";
              session.MovesNextStatement = capabilities.SupportsGotoTargetsRequest == true;
@@ -243,6 +245,7 @@ index 5454f4e..ec15ab4 100644
 +
 +                async Task SendReplayLinesAsync()
 +                {
++                    session.replayLinesReady = session.IndexedReplay;
 +                    foreach (string path in breakpoints.Files.Where(session.Takes).ToList())
 +                    {
 +                        await session.SendBreakpointsAsync(path);
@@ -252,17 +255,66 @@ index 5454f4e..ec15ab4 100644
              await session.connection.RequestAsync(request, arguments);
              await Task.WhenAny(session.initialized.Task, session.ending.Task).WaitAsync(TimeSpan.FromSeconds(30));
              session.GoingOn();
-@@ -1114,6 +1202,10 @@ public sealed class DebugSession
+@@ -1084,6 +1175,39 @@ public sealed class DebugSession
+     /// the debugger refuses a line with no code. The adapter keeps those sent as they were, hit counts and all. Run to
+     /// Cursor's line stops: its own breakpoint is sent there, or the one there held for it, its count going on.</summary>
+     private async Task SendBreakpointsAsync(string path)
++    {
++        if (!IndexedReplay)
++        {
++            await SendLinesAsync(path, null);
++            return;
++        }
++        // Invalidate timeline reads before the replacement is sent. Several files can change together
++        // (mute all), and rapid edits can replace the same file twice before either response lands.
++        object version = new();
++        bool first = pendingReplayLines.Count == 0;
++        pendingReplayLines[path] = version;
++        try
++        {
++            if (first)
++            {
++                TimelineBreakpointsChanged?.Invoke(this, EventArgs.Empty);
++            }
++            await SendLinesAsync(path, version);
++        }
++        finally
++        {
++            if (pendingReplayLines.GetValueOrDefault(path) == version)
++            {
++                pendingReplayLines.Remove(path);
++                if (pendingReplayLines.Count == 0)
++                {
++                    TimelineBreakpointsChanged?.Invoke(this, EventArgs.Empty);
++                }
++            }
++        }
++    }
++
++    private async Task SendLinesAsync(string path, object? version)
+     {
+         // Muted, none is sent and each is as no debugger has said, though Run to Cursor's place still is.
+         IEnumerable<LineBreakpoint> sending = breakpoints.Muted ? [] : breakpoints.In(path).Where(b => b.Enabled);
+@@ -1114,6 +1238,10 @@ public sealed class DebugSession
          sent[path] = Signature(path);
          SetBreakpointsResponse response = await connection.RequestAsync<SetBreakpointsResponse>(
              DapCommands.SetBreakpoints, new SetBreakpointsArguments(new DapSource { Path = ToProgram(path), Name = Path.GetFileName(path) }, requests));
-+        if (IndexedReplay)
++        if (version is not null && pendingReplayLines.GetValueOrDefault(path) != version)
 +        {
-+            TimelineBreakpointsChanged?.Invoke(this, EventArgs.Empty);
++            return;
 +        }
          foreach (int id in byId.Where(p => p.Value.Path == path).Select(p => p.Key).ToList())
          {
              byId.Remove(id);
+@@ -1187,7 +1315,7 @@ public sealed class DebugSession
+     private void OnBreakpointsChanged(object? sender, string path)
+     {
+         // A report from the debugger raises Changed too: only what changes the request goes back to it.
+-        if (Takes(path) && State is DebugState.Running or DebugState.Paused && disconnected is null && (!sent.TryGetValue(path, out string? last) || last != Signature(path)))
++        if (Takes(path) && (State is DebugState.Running or DebugState.Paused || replayLinesReady && State == DebugState.Starting) && disconnected is null && (!sent.TryGetValue(path, out string? last) || last != Signature(path)))
+         {
+             Sending(SendBreakpointsAsync(path));
+         }
 diff --git a/src/Passenger.App/Debugging/RrReplay.cs b/src/Passenger.App/Debugging/RrReplay.cs
 new file mode 100644
 index 0000000..a0811c9
@@ -310,16 +362,17 @@ index 0000000..a0811c9
 +}
 diff --git a/src/Passenger.App/Debugging/RrTimelineGraph.cs b/src/Passenger.App/Debugging/RrTimelineGraph.cs
 new file mode 100644
-index 0000000..92baec0
+index 0000000..981b648
 --- /dev/null
 +++ b/src/Passenger.App/Debugging/RrTimelineGraph.cs
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,429 @@
 +using System.Globalization;
 +using Avalonia;
 +using Avalonia.Controls;
 +using Avalonia.Controls.Documents;
 +using Avalonia.Input;
 +using Avalonia.Media;
++using Avalonia.Threading;
 +using Passenger.Core;
 +
 +namespace Passenger.App.Debugging;
@@ -329,11 +382,11 @@ index 0000000..92baec0
 +{
 +    // Keep type at reading size. In a short dock the two titles move into the axis gutter.
 +    private bool Compact => Bounds.Height < 144;
-+    private double Left => Bounds.Width < 360 ? 64 : 78;
++    private double Left => Bounds.Width < 280 ? 100 : 126;
 +    private double BarTop => Compact ? 4 : 20;
 +    private double BarBase => Math.Max(BarTop + 1, (Bounds.Height * 0.46) - 25);
-+    private double Marks => BarBase + 5;
-+    private double TrendTitle => Marks + 22;
++    private double Marks => BarBase + 10;
++    private double TrendTitle => Marks + 23;
 +    private double High => Compact ? TrendTitle + 1 : TrendTitle + 19;
 +    private double Low => Math.Max(High + 1, Bounds.Height - 28);
 +    private double Rug => Low + 6;
@@ -344,6 +397,9 @@ index 0000000..92baec0
 +    private long first;
 +    private long last;
 +    private long peak;
++    private long breakpointCount;
++    private int reportedPixels = 512;
++    private readonly DispatcherTimer widthDelay = new() { Interval = TimeSpan.FromMilliseconds(150) };
 +    private long position;
 +    private long choice;
 +    private double min;
@@ -352,8 +408,35 @@ index 0000000..92baec0
 +
 +    public RrTimelineGraph()
 +    {
++        widthDelay.Tick += (_, _) =>
++        {
++            widthDelay.Stop();
++            if (BreakpointPixels != reportedPixels)
++            {
++                reportedPixels = BreakpointPixels;
++                BreakpointWidthChanged?.Invoke();
++            }
++        };
 +        ClipToBounds = true;
 +        Cursor = new Cursor(StandardCursorType.Hand);
++    }
++
++    internal int BreakpointPixels => Bounds.Width <= 0 ? 512 : (int)Math.Clamp(Math.Round(Right - Left), 1, 4096);
++
++    internal event Action? BreakpointWidthChanged;
++
++    protected override void OnSizeChanged(SizeChangedEventArgs e)
++    {
++        base.OnSizeChanged(e);
++        if (e.NewSize.Width != e.PreviousSize.Width)
++        {
++            widthDelay.Stop();
++            if (BreakpointPixels != reportedPixels)
++            {
++                widthDelay.Start();
++            }
++        }
++        InvalidateVisual();
 +    }
 +
 +    public event Action<long>? HitChosen;
@@ -364,6 +447,7 @@ index 0000000..92baec0
 +        recording = series;
 +        buckets = density;
 +        breakpoints = breaks;
++        breakpointCount = breaks.Sum(b => b.Count);
 +        name = variable;
 +        position = current;
 +        choice = selected;
@@ -409,7 +493,7 @@ index 0000000..92baec0
 +        IBrush Brush(string key) => Tokens.Brush(this, key);
 +        IBrush muted = Brush(TokenKeys.TextMuted);
 +        IBrush bars = Brush(TokenKeys.Graph_0);
-+        IBrush marks = Brush(TokenKeys.Graph_4);
++        IBrush marks = Brush(TokenKeys.Editor_Breakpoint);
 +        IBrush accent = Brush(TokenKeys.Accent);
 +        IBrush trend = Brush(TokenKeys.Graph_2);
 +        Pen rule = new(muted, 0.5);
@@ -441,6 +525,31 @@ index 0000000..92baec0
 +        }
 +
 +        Label(Compact ? "Density" : "Recording", 5, Compact ? BarTop : 2, bars, limit: Left - 9);
++        using (context.PushOpacity(0.13))
++        {
++            context.FillRectangle(marks, new Rect(0, Marks - 7, Bounds.Width, 15));
++        }
++        Label($"Breakpoints · {Numbers.Said(breakpointCount)}", 5, Marks - 7, marks, limit: Left - 9);
++        if (breakpointCount == 0)
++        {
++            Label("No breakpoint hits", Left, Marks - 7, muted, limit: Right - Left);
++        }
++        else
++        {
++            Pen tick = new(marks, 1.3);
++            foreach (RrBucket b in breakpoints)
++            {
++                if (b.Hit is long id && id > 0)
++                {
++                    double x = X(id, first, last);
++                    context.DrawLine(tick, new Point(x, Marks - 4), new Point(x, Marks + 4));
++                    if (b.Count > 1)
++                    {
++                        context.DrawEllipse(marks, null, new Point(x, Marks), 2.5, 2.5);
++                    }
++                }
++            }
++        }
 +        if (first == 0)
 +        {
 +            Label("No indexed hits", Left, 3, muted);
@@ -451,12 +560,14 @@ index 0000000..92baec0
 +            Label("Hit density", Left, 2, bars);
 +            if (Bounds.Width >= 420)
 +            {
-+                Label("● Breakpoint", Left + 76, 2, marks);
-+                Label("┃ Current", Left + 162, 2, muted);
-+                Label("┆ Selected", Left + 230, 2, accent);
++                Label("┃ Current", Left + 76, 2, muted);
++                Label("┆ Selected", Left + 150, 2, accent);
 +            }
 +        }
-+        Label(Numbers.Said(peak), 5, Compact ? Marks + 4 : BarTop, muted, limit: Left - 9);
++        if (!Compact)
++        {
++            Label(Numbers.Said(peak), 5, BarTop, muted, limit: Left - 9);
++        }
 +        Rule(BarBase);
 +        foreach (RrBucket b in buckets)
 +        {
@@ -469,13 +580,6 @@ index 0000000..92baec0
 +            double height = Math.Max(1, (BarBase - BarTop) * (double)b.Count / peak);
 +            context.FillRectangle(bars, new Rect(x, BarBase - height, width, height));
 +        }
-+        foreach (RrBucket b in breakpoints)
-+        {
-+            if (b.Hit is long id && id > 0)
-+            {
-+                context.DrawEllipse(marks, null, new Point(X(id, first, last), Marks), 3, 3);
-+            }
-+        }
 +        void CursorLine(long id, Pen pen, double top, double bottom)
 +        {
 +            if (id > 0)
@@ -485,8 +589,8 @@ index 0000000..92baec0
 +            }
 +        }
 +        CursorLine(position, new Pen(muted, 2), BarTop, BarBase);
-+        CursorLine(choice, new Pen(accent, 2, new DashStyle([2, 2], 0)), BarTop, Marks + 3);
-+        Axis(first, last, Marks + 4);
++        CursorLine(choice, new Pen(accent, 2, new DashStyle([2, 2], 0)), BarTop, BarBase);
++        Axis(first, last, Marks + 8);
 +
 +        string scope = recording is null ? "Page" : "Recording";
 +        if (Compact)
@@ -645,17 +749,21 @@ index 0000000..92baec0
 +            return closest is { } hit ? (hit.Row.Id,
 +                $"Hit #{hit.Row.Id} · {name} = {hit.Row.Values[name]}\n{hit.Row.Method} · {hit.Row.File}:{hit.Row.Line} · Thread {hit.Row.Thread}") : null;
 +        }
-+        if (point.Y < BarTop - 2 || point.Y > Marks + 6)
-+        {
-+            return null;
-+        }
-+        if (Math.Abs(point.Y - Marks) <= 6)
++        if (Math.Abs(point.Y - Marks) <= 7)
 +        {
 +            RrBucket? mark = breakpoints.Where(b => b.Hit is > 0).MinBy(b => Math.Abs(X(b.Hit.GetValueOrDefault(), first, last) - point.X));
 +            if (mark?.Hit is long id && Math.Abs(X(id, first, last) - point.X) <= 6)
 +            {
-+                return (id, $"Breakpoint hit #{id}\nFirst of {mark.Count} breakpoint hits in #{mark.First}–#{mark.Last}");
++                long count = Math.Max(mark.Count, mark.PixelCount);
++                return (id, count == 1 ? $"Breakpoint hit #{id} · 1 hit" : mark.Count == 1 ?
++                    $"Breakpoint hit #{id} · {Numbers.Said(count)} hits in this pixel" :
++                    $"{Numbers.Said(count)} breakpoint hits in this pixel\nFirst hit #{mark.First} · last hit #{mark.Last}\nClick to seek to #{id}");
 +            }
++            return null;
++        }
++        if (point.Y < BarTop - 2 || point.Y > BarBase + 2)
++        {
++            return null;
 +        }
 +        decimal fraction = (decimal)Math.Clamp((point.X - Left) / (Right - Left), 0, 1);
 +        long target = first + (long)decimal.Round(fraction * (last - first));
@@ -666,7 +774,13 @@ index 0000000..92baec0
 +    protected override void OnPointerMoved(PointerEventArgs e)
 +    {
 +        base.OnPointerMoved(e);
-+        ToolTip.SetTip(this, Target(e.GetPosition(this))?.Tip);
++        Point point = e.GetPosition(this);
++        string? tip = Target(point)?.Tip;
++        if (tip is null && Math.Abs(point.Y - Marks) <= 7)
++        {
++            tip = $"Breakpoints · {Numbers.Said(breakpointCount)} hits in the recording";
++        }
++        ToolTip.SetTip(this, tip);
 +    }
 +
 +    protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -683,10 +797,10 @@ index 0000000..92baec0
 +}
 diff --git a/src/Passenger.App/Debugging/RrTimelinePane.cs b/src/Passenger.App/Debugging/RrTimelinePane.cs
 new file mode 100644
-index 0000000..e804c63
+index 0000000..f96fd47
 --- /dev/null
 +++ b/src/Passenger.App/Debugging/RrTimelinePane.cs
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,383 @@
 +using System.Globalization;
 +using System.Text.Json;
 +using Avalonia;
@@ -699,7 +813,7 @@ index 0000000..e804c63
 +
 +namespace Passenger.App.Debugging;
 +
-+internal sealed record RrBucket(long First, long Last, long Count, long? Hit);
++internal sealed record RrBucket(long First, long Last, long Count, long? Hit, long PixelCount = 1);
 +internal sealed record RrSampleBin(long First, long Last, long FirstHit, long LastHit, double FirstValue, double LastValue, double Min, double Max);
 +internal sealed record RrHit(long Id, string File, int Line, string Method, int Thread, IReadOnlyDictionary<string, string> Values);
 +
@@ -733,6 +847,7 @@ index 0000000..e804c63
 +    private bool more;
 +    private string variable = "";
 +    private int revision;
++    private int laneRevision;
 +
 +    public RrTimelinePane()
 +    {
@@ -775,6 +890,7 @@ index 0000000..e804c63
 +        next.Click += (_, _) => { if (more && rows.Length > 0) { back.Push(after); after = rows[^1].Id; Refresh(false); } };
 +        previous.Click += (_, _) => { if (back.TryPop(out long page)) { after = page; Refresh(false); } };
 +        graph.HitChosen += Seek;
++        graph.BreakpointWidthChanged += RefreshLane;
 +        table.HitChosen += Seek;
 +        table.VariableChosen += name => { variable = name; series = null; seriesKey = null; Draw(); Refresh(false); };
 +
@@ -829,7 +945,60 @@ index 0000000..e804c63
 +            rows = []; density = []; breaks = [];
 +            Draw();
 +        }
++        RefreshLane();
 +        Refresh(true);
++    }
++
++    private void RefreshLane()
++    {
++        int version = ++laneRevision;
++        if (session is { CanOpenTimeline: true } active)
++        {
++            IdeErrors.Observe(ReadLaneAsync(active, version, graph.BreakpointPixels));
++        }
++    }
++
++    // Separate from the row page and value query: changing a filter must never hide
++    // a breakpoint, nor may a slow pre-acknowledgment/old-width reply restore old marks.
++    private async Task ReadLaneAsync(DebugSession active, int version, int pixels)
++    {
++        try
++        {
++            JsonElement lane = await active.TimelineRequestAsync("rr/overview", new { breakpoints = true, pixels });
++            if (version != laneRevision) { return; }
++            List<RrBucket> marks = [];
++            foreach (JsonElement bin in JsonMembers.Items(lane, "buckets"))
++            {
++                long count = Number(bin, "count");
++                if (JsonMembers.Value(bin, "hitIds") is not { ValueKind: JsonValueKind.Array } ids)
++                {
++                    throw new InvalidOperationException("Update the indexed adapter for exact breakpoint markers.");
++                }
++                if (count == 0) { continue; }
++                if (ids.GetArrayLength() > 0)
++                {
++                    foreach (JsonElement element in ids.EnumerateArray())
++                    {
++                        long id = element.GetInt64();
++                        marks.Add(new(id, id, 1, id, count));
++                    }
++                }
++                else
++                {
++                    long first = Number(bin, "firstHitId");
++                    marks.Add(new(first, Number(bin, "lastHitId"), count, first, count));
++                }
++            }
++            breaks = [.. marks];
++            Draw();
++        }
++        catch (Exception e) when (e is IOException or InvalidOperationException or DapException or OperationCanceledException or TimeoutException)
++        {
++            if (version == laneRevision)
++            {
++                breaks = []; Draw(); ToolTip.SetTip(graph, e.Message);
++            }
++        }
 +    }
 +
 +    private void Refresh(bool follow)
@@ -866,9 +1035,6 @@ index 0000000..e804c63
 +            JsonElement overview = await active.TimelineRequestAsync("rr/overview", args);
 +            if (version != revision) { return; }
 +            long current = Number(overview, "currentId");
-+            args["breakpoints"] = true;
-+            JsonElement breakpointSummary = await active.TimelineRequestAsync("rr/overview", args);
-+            if (version != revision) { return; }
 +            long page = after;
 +            if (follow && current != cursor && (rows.Length == 0 ? current > PageSize : current < rows[0].Id || current > rows[^1].Id))
 +            {
@@ -897,7 +1063,6 @@ index 0000000..e804c63
 +            cursor = selected = current;
 +            place = location;
 +            density = ReadBuckets(overview);
-+            breaks = ReadBuckets(breakpointSummary);
 +            rows = hits;
 +            more = JsonMembers.Bool(result, "hasMore") == true;
 +            if (!rows.Any(r => r.Values.ContainsKey(variable)))
@@ -1021,10 +1186,10 @@ index 0000000..e804c63
 +}
 diff --git a/src/Passenger.App/Debugging/RrValuesTable.cs b/src/Passenger.App/Debugging/RrValuesTable.cs
 new file mode 100644
-index 0000000..659e4f7
+index 0000000..e4f7ffa
 --- /dev/null
 +++ b/src/Passenger.App/Debugging/RrValuesTable.cs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,241 @@
 +using System.Globalization;
 +using Avalonia;
 +using Avalonia.Controls;
@@ -1040,9 +1205,12 @@ index 0000000..659e4f7
 +{
 +    private const int HitWidth = 72;
 +    private const int LocationWidth = 168;
-+    // Budget for cell insets and the trend marker as well as the variable name.
++    private const string RowGuide = "Each row is one execution of a source location. Hit is its position in the recording.";
++    private const double HeaderHeight = ListRow.Height * 2;
++    // Budget for cell insets as well as the variable name.
 +    private static int ValueWidth(string name) => 32 + 8 * Math.Clamp(name.Length, 5, 18);
-+    private readonly Canvas heading = new() { Height = ListRow.Height + 1, ClipToBounds = true };
++    private readonly TextBlock caption = MutedText.CaptionWrapped(RowGuide);
++    private readonly Canvas heading = new() { Height = HeaderHeight + 1, ClipToBounds = true };
 +    private readonly ListBox list = new() { Padding = default, BorderThickness = default, Classes = { StyleClasses.Tree } };
 +    private ColumnTitles? titles;
 +    private RrHit[] page = [];
@@ -1066,8 +1234,10 @@ index 0000000..659e4f7
 +                HitChosen?.Invoke(hit.Id);
 +            }
 +        };
-+        Grid.SetRow(list, 1);
-+        Content = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Children = { heading, list } };
++        caption.Margin = new Thickness(Gaps.Normal, Gaps.Tight);
++        Grid.SetRow(heading, 1);
++        Grid.SetRow(list, 2);
++        Content = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), Children = { caption, heading, list } };
 +    }
 +
 +    public event Action<long>? HitChosen;
@@ -1079,7 +1249,11 @@ index 0000000..659e4f7
 +        bool rebuild = titles is null || pageIds.Length != rows.Count || !rows.Select(hit => hit.Id).SequenceEqual(pageIds);
 +        bool moved = position != current;
 +        position = current;
-+        trend = variable;
++        if (trend != variable)
++        {
++            trend = variable;
++            caption.Text = trend.Length == 0 ? RowGuide : $"{RowGuide} Plotted variable: {trend}.";
++        }
 +        presenting = true;
 +        try
 +        {
@@ -1137,6 +1311,11 @@ index 0000000..659e4f7
 +    {
 +        string widths = string.Join(",", new[] { HitWidth, LocationWidth }.Concat(names.Select(ValueWidth)).Select(n => n.ToString(CultureInfo.InvariantCulture)));
 +        titles = ColumnTitles.Of(widths, ["Hit", "Location", .. names]).Sorting(ChooseColumn);
++        // Put the plotted label below its name instead of widening (or clipping) the column.
++        if (titles.Child is Grid headerGrid)
++        {
++            headerGrid.Height = HeaderHeight;
++        }
 +        heading.Children.Clear();
 +        heading.Children.Add(titles);
 +        AlignHeading();
@@ -1161,9 +1340,14 @@ index 0000000..659e4f7
 +            TextBlock title = titles.Titles[i];
 +            string name = i switch { 0 => "Hit", 1 => "Location", _ => names[i - 2] };
 +            bool chosen = i >= 2 && name == trend;
-+            title.Text = i == sort ? $"{name} {(descending ? "↓" : "↑")}" : chosen ? $"◆ {name}" : name;
++            title.Text = i == sort ? $"{name} {(descending ? "↓" : "↑")}" : chosen ? $"{name}\nPlotted" : name;
 +            title.Classes.Set(StyleClasses.Strong, i == sort || chosen);
-+            ToolTip.SetTip(title, i < 2 ? $"Sort this page by {name.ToLowerInvariant()}" : chosen ? $"Trending {name}" : $"Show trend for {name}");
++            ToolTip.SetTip(title.Parent as Control ?? title, i switch
++            {
++                0 => "Sort this page by recording position",
++                1 => "Sort this page by source location",
++                _ => chosen ? $"Plotted variable: {name}" : $"Plot {name} on the timeline",
++            });
 +        }
 +    }
 +

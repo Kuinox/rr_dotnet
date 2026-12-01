@@ -21,6 +21,8 @@ MAX_FRAME = 16 * 1024 * 1024
 MAX_HEADER = 8192
 PAGE_LIMIT = 500
 MAX_CALLERS = 128
+LANE_PIXELS = 4096
+SPARSE_HITS = 8
 SELECT = 'SELECT * FROM hits '
 
 
@@ -201,6 +203,7 @@ class Adapter:
         self.paths = SourceMap({})
         self.has_key_index = False
         self.overviews = {}  # small cache for repeated stopped events in an immutable index
+        self.lane_cache = None  # last (pixel width, lane), invalidated by setBreakpoints
         self.series_cache = None  # last immutable plot; seeking only changes currentId
         self.breaks = {}  # (exact recorded file, 1-based line) -> list[Breakpoint]
         self.next_bp = self.handle = 1
@@ -445,6 +448,7 @@ class Adapter:
             raise ValueError('maximum of 256 active history breakpoint locations')
         self.breaks = new
         self.overviews.clear()
+        self.lane_cache = None
         return {'breakpoints': result}
 
     def bp_matches(self, file, line, hit_id, raw):
@@ -533,7 +537,65 @@ class Adapter:
                 args.append(check(a[field], field))
         return table, cursor, clauses, args
 
+    def location_hit_ids(self, location, group):
+        """Union matches at one distinct source location, without running logpoints."""
+        if any(bp.predicate is None and bp.hit_id is None for bp in group):
+            # Unconditional log or stop covers all hits; only read the source index.
+            for row in self.db.execute('SELECT id FROM hits WHERE file=? AND line=?', location):
+                yield row[0]
+        elif all(bp.hit_id is not None for bp in group):
+            # Nth occurrences were resolved at binding time. Do not visit every
+            # occurrence of a hot line to find one (possibly conditional) hit.
+            by_id = {}
+            for bp in group:
+                by_id.setdefault(bp.hit_id, []).append(bp)
+            for hit, bps in by_id.items():
+                if any(bp.predicate is None for bp in bps):
+                    yield hit
+                else:
+                    vals = values(self.db.execute('SELECT vals FROM hits WHERE id=?', (hit,)).fetchone())
+                    if any(bp.matches(hit, vals) for bp in bps):
+                        yield hit
+        else:
+            for row in self.db.execute('SELECT id,vals FROM hits WHERE file=? AND line=?', location):
+                hit, vals = row['id'], values(row)
+                if any(bp.matches(hit, vals) for bp in group):
+                    yield hit
+
+    def breakpoint_lane(self, pixels):
+        if self.lane_cache is not None and self.lane_cache[0] == pixels:
+            return dict(self.lane_cache[1], currentId=self.row['id'])
+        first, last = self.db.execute('SELECT (SELECT min(id) FROM hits), (SELECT max(id) FROM hits)').fetchone()
+        span = last - first + 1
+        count = min(pixels, span)
+        bins = [dict(firstId=first+i*span//count, lastId=first+(i+1)*span//count-1,
+                     count=0, firstHitId=None, lastHitId=None, hitIds=[]) for i in range(count)]
+        # Every hit has exactly one source location. Deduplicate within each
+        # location rather than keeping a set of every matching ID in history.
+        for loc, group in self.breaks.items():
+            for hit in self.location_hit_ids(loc, group):
+                b = bins[((hit-first+1)*count-1)//span]
+                n = b['count']
+                if n == 0 or hit < b['firstHitId']:
+                    b['firstHitId'] = hit
+                if n == 0 or hit > b['lastHitId']:
+                    b['lastHitId'] = hit
+                b['count'] = n + 1
+                if n < SPARSE_HITS:
+                    b['hitIds'].append(hit)
+                elif n == SPARSE_HITS:
+                    b['hitIds'].clear()  # never pass a partial list off as complete
+        for b in bins:
+            b['hitIds'].sort()
+        result = dict(firstId=first, lastId=last, buckets=bins)
+        self.lane_cache = pixels, result
+        return dict(result, currentId=self.row['id'])
+
     def overview(self, a):
+        if 'pixels' in a:
+            if a.get('breakpoints') is not True:
+                raise ValueError('pixels requires breakpoints:true')
+            return self.breakpoint_lane(integer(a['pixels'], 'pixels', 1, LANE_PIXELS))
         count = integer(a.get('buckets', 100), 'buckets', 1, 256)
         restricted = a.get('breakpoints', False)
         if type(restricted) is not bool:

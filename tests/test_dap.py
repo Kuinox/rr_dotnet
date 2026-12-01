@@ -241,6 +241,54 @@ class HistoryTests(unittest.TestCase):
         self.req('rr/overview', False, buckets=257)
         self.req('rr/overview', False, breakpoints=1)
 
+    def test_pixel_breakpoint_lane_is_global_exact_and_replaced(self):
+        def lane(**kw):
+            return self.req('rr/overview', breakpoints=True, pixels=2, **kw)
+        self.assertEqual([b['count'] for b in lane()['buckets']], [0,0])
+        self.bps('A.cs', dict(line=1,condition='n >= 40'), dict(line=1,hitCondition='2'),
+                 dict(line=0,logMessage='recorded'))
+        self.bps('B.cs', dict(line=2,hitCondition='2',condition='n < 99'),
+                 dict(line=2,hitCondition='2',logMessage='duplicate'))
+        result = lane(after=6,limit=1,file='absent',line=42,variable='absent')
+        self.assertEqual([(b['count'], b['hitIds'], b['firstHitId'], b['lastHitId']) for b in result['buckets']],
+                         [(1,[1],1,1), (2,[4,5],4,5)])
+        self.req('rr/seek', id=2)
+        queries = []
+        self.d.db.set_trace_callback(queries.append)
+        self.assertEqual(lane()['currentId'], 2)
+        self.assertEqual(queries, [])  # cursor and page changes reuse the full lane
+        self.d.db.set_trace_callback(None)
+        # Replacement in A.cs removes both old locations, without clearing B.cs.
+        self.bps('A.cs', dict(line=1,hitCondition='1',condition='n == 20'),
+                 dict(line=1,hitCondition='2',condition='n < 0'))
+        self.assertEqual([b['hitIds'] for b in lane()['buckets']], [[3],[4]])
+        self.bps('B.cs')
+        self.assertEqual([b['hitIds'] for b in lane()['buckets']], [[3],[]])
+        self.bps('A.cs')
+        self.assertTrue(all(not b['count'] for b in lane()['buckets']))
+        for args in ({'pixels':2}, {'pixels':4097,'breakpoints':True}, {'pixels':True,'breakpoints':True}):
+            self.req('rr/overview', False, **args)
+
+    def test_lane_dense_counts_and_sparse_threshold(self):
+        self.d.close()
+        raw = Path(self.path).with_suffix('.jsonl')
+        # Hits #1..9 and #11..18; setting stop+log on that line must not double count.
+        with raw.open('w') as f:
+            for i in range(1,19):
+                print(json.dumps(dict(file='Hot.cs',line=2 if i==10 else 1,thread=1,method='M',values={})), file=f)
+        store.build_index(raw, self.path)
+        self.d = dap.Adapter(self.messages.append)
+        self.addCleanup(self.d.close)
+        self.req('initialize')
+        self.req('launch', history=self.path)
+        self.bps('Hot.cs', dict(line=1), dict(line=1,logMessage='x'))
+        bins = self.req('rr/overview', breakpoints=True, pixels=2)['buckets']
+        self.assertEqual(bins[0], dict(firstId=1,lastId=9,count=9,firstHitId=1,lastHitId=9,hitIds=[]))
+        self.assertEqual(bins[1], dict(firstId=10,lastId=18,count=8,firstHitId=11,lastHitId=18,hitIds=list(range(11,19))))
+        resized = self.req('rr/overview', breakpoints=True, pixels=4096)['buckets']
+        self.assertEqual(len(resized),18)
+        self.assertEqual([n for b in resized for n in b['hitIds']], [i for i in range(1,19) if i!=10])
+
     def test_series_uses_global_axis_and_recorded_source_filters(self):
         page = self.req('rr/timeline', limit=1)
         self.assertEqual(len(page['hits']), 1)
