@@ -201,6 +201,7 @@ class Adapter:
         self.paths = SourceMap({})
         self.has_key_index = False
         self.overviews = {}  # small cache for repeated stopped events in an immutable index
+        self.series_cache = None  # last immutable plot; seeking only changes currentId
         self.breaks = {}  # (exact recorded file, 1-based line) -> list[Breakpoint]
         self.next_bp = self.handle = 1
         self.initialized = self.configured = self.done = False
@@ -296,6 +297,8 @@ class Adapter:
             return {'breakpoints': []}
         elif cmd == 'setBreakpoints':
             return self.breakpoints(a)
+        elif cmd == 'rr/series':
+            return self.series(a)
         elif cmd == 'rr/overview':
             return self.overview(a)
         elif cmd == 'rr/timeline':
@@ -567,6 +570,55 @@ class Adapter:
                 self.overviews.pop(next(iter(self.overviews)))
             self.overviews[key] = dict(firstId=first, lastId=last, buckets=buckets)
         return dict(self.overviews[key], currentId=self.row['id'])
+
+    def series(self, a):
+        variable = text(a.get('variable'), 'variable')
+        count = integer(a.get('buckets', 100), 'buckets', 1, 512)
+        table, cursor, clauses, args = self.filters(a)
+        if 'line' in a:
+            integer(a['line'], 'line', 1)
+        # Two index endpoint lookups, independent of filters or missing samples.
+        start, end = self.db.execute('SELECT (SELECT min(id) FROM hits), (SELECT max(id) FROM hits)').fetchone()
+        first = integer(a.get('firstId', start), 'firstId', start, end)
+        last = integer(a.get('lastId', end), 'lastId', first, end)
+        span = last - first + 1
+        count = min(count, span)
+        key = (variable, a.get('file'), a.get('line'), first, last, count)
+        if self.series_cache is not None and self.series_cache[0] == key:
+            return dict(self.series_cache[1], currentId=self.row['id'])
+
+        buckets = [dict(firstId=first+i*span//count, lastId=first+(i+1)*span//count-1,
+                        count=0, nonNumericCount=0, firstHitId=None, lastHitId=None,
+                        firstValue=None, lastValue=None, min=None, max=None) for i in range(count)]
+        clauses.append(cursor + ' BETWEEN ? AND ?')
+        # No fetchall, OFFSET, sort or GROUP BY: SQLite can choose either the
+        # name index or the source index and stream rows in any order. Keep only
+        # the bins and the current captured JSON object, not the sample history.
+        query = 'SELECT hits.id, vals FROM ' + table + ' WHERE ' + ' AND '.join(clauses)
+        for row in self.db.execute(query, (*args, first, last)):
+            hit = row['id']
+            # Inverse of the inclusive, integer bucket boundaries above.
+            b = buckets[((hit-first+1)*count-1)//span]
+            raw = values(row)[variable]
+            if not isinstance(raw, str) or len(raw) > 4096 or not re.fullmatch(NUMBER, raw):
+                b['nonNumericCount'] += 1
+                continue
+            num = Decimal(raw)  # exact, no casting to SQLite REAL / binary float
+            if not b['count'] or hit < b['firstHitId']:
+                b['firstHitId'], b['firstValue'] = hit, raw
+            if not b['count'] or hit > b['lastHitId']:
+                b['lastHitId'], b['lastValue'] = hit, raw
+            if not b['count'] or num < b['min']:
+                b['min'] = num
+            if not b['count'] or num > b['max']:
+                b['max'] = num
+            b['count'] += 1
+        for b in buckets:
+            if b['count']:
+                b['min'], b['max'] = str(b['min']), str(b['max'])
+        result = dict(variable=variable, firstId=first, lastId=last, buckets=buckets)
+        self.series_cache = key, result
+        return dict(result, currentId=self.row['id'])
 
     def timeline(self, a):
         table, order, clauses, args = self.filters(a)

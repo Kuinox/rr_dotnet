@@ -1,38 +1,41 @@
-# Passenger indexed GUI acceptance (Linux)
+# Docked timeline acceptance (Linux x64)
 
-Passenger pin: **97bfff04bca39037045937bc6451172f0b2edfcb**. Environment: OVH unprivileged Linux container, SDK 11.0.100. GUI verification used a private Xvfb display (TCP disabled) and disposable HOME and XDG directories.
+**Build:** Passenger `97bfff04bca39037045937bc6451172f0b2edfcb` plus `rr-replay.patch`, .NET SDK 11.0.100, unprivileged OVH container. The full `Passenger.slnx` built with **0 warnings and 0 errors**, without analyzer overrides. The self-contained `linux-x64` Release publish was used for the desktop test. The complete upstream unit suite was not run.
 
-**Current build:** Applied the regenerated `rr-replay.patch` to a fresh checkout at the pin. With a warm NuGet cache, the full `Passenger.slnx`, including `Passenger.Tests`, built with **0 warnings and 0 errors**. No diagnostic suppressions or analyzer overrides were used. The resulting build, including the timeline dialog, was used for the GUI verification below. This was a build, not a run of Passenger's full test suite.
+## Real GUI results
 
-**Timeline GUI:** Used a fresh profile and a 160-hit indexed fixture with two source files. From the running GUI, set a verified breakpoint on `Worker.cs:4` and opened **Run → rr Timeline**. Next page showed hits **101–160**. Applying the exact recorded path to `Worker.cs`, line `4`, and variable `beta` together returned **40 hits**; breakpoint density also counted **40**, with nonzero buckets. Selected hit **#16** and clicked **Seek to selected hit**. The editor and Debug pane showed `Worker.cs:4`, `alpha = 8`, and `beta = 9`. A stdio tap on the real CLI verified paging (`after: 100`), the filters, verified breakpoint and `rr/overview` counts, `rr/seek` response, stopped event and subsequent frame refresh on the **same** connection. No live replay or Windows GUI was tested.
+Tested the actual Avalonia window using X11 input on a private Xvfb display, with a disposable profile and a deterministic 192-hit indexed fixture (`Program.cs`). A stdio tap recorded the existing debug connection to the real indexed CLI. This was an indexed GUI test, not a live rr trace or a Windows run.
 
-![Passenger's filtered timeline and breakpoint density](timeline-filtered.png)
+| Action | Observed result |
+|---|---|
+| Run → Open rr Replay | The **rr Timeline** dock appeared at the first stop without a second command or dialog. The editor and Debug pane remained visible. Dragging the dock splitter increased its height. |
+| Next page, choose the `beta` column | Rows **101–192** appeared, with `beta`, `sample` and `tick` as separate columns. The variable series covered the entire recording, not just page 2; its range **17.953–26.045** agreed with SQLite. |
+| This line, then filter on `beta` | Filters identified `Program.cs:6` and returned **96** occurrences. Verified breakpoint markers were present at actual recorded hits. |
+| Hover and click breakpoint marker **#105** | Sent `rr/seek` on the same connection. The source arrow moved to line 6 and the debug values and selected table row showed `beta = 19.228`, `tick = 52`. The dock did not close. |
+| F10 | At **#106**, `Program.cs:7`, the source and debugger showed `beta = 18.675`. The timeline's current cursor advanced; the line-6 occurrence filter remained in place, rather than fabricating a row for line 7. |
+| Drag timeline header to **Right Top** | Passenger displayed the drop preview and docked the same pane beside the editor. No custom floating window was used. |
 
-**Earlier GUI stepping check (before style corrections):** The GUI run used rr_dotnet revision `0d9ba6b3c0a77cd8ea68fe39ac940885f56ab8d3`'s patch, built with only `IDE0008` and `IDE0011` suppressed. It was not repeated after the style-only rebuild. Opened Passenger on a disposable copy of `RrSample` with a ten-hit indexed history referencing that copy of `Program.cs`. Used the actual Run menu → **Open rr Replay**, then **F11** and Run → **Step Back** in the running Avalonia window. The Debug pane showed recorded thread 1. The editor and selected frame moved `Program.cs:3 → :5 → :3`. A transparent stdio tap on the real indexed CLI additionally verified successful `launch`, `stepIn`, and `stepBack` responses, three stopped events and the same three `stackTrace` lines. The two inspected hits had empty captured values. No live rr trace or Windows acceptance is implied.
+![Published Passenger desktop, after clicking the breakpoint marker](timeline-docked.png)
 
-## Reproduce
-
-Set `RR_ROOT` to the rr_dotnet repository, `HISTORY` to an existing indexed history and `SOURCE` to its matching source folder; use absolute paths. `dotnet` must select SDK 11.0.100 in the Passenger checkout. On a private graphical display (or an isolated Xvfb display with Xauthority), run:
+The release archive is `artifacts/passenger-visual/Passenger-linux-x64.tar.gz` (checksum in the adjacent `SHA256SUMS`). Extract it, then use an absolute history path and the matching sources:
 
 ```sh
-passenger_rev=97bfff04bca39037045937bc6451172f0b2edfcb
-work=$(mktemp -d)
-git -C "$RR_ROOT" archive HEAD cli | tar -x -C "$work"
-cp "$RR_ROOT/integrations/passenger/rr-replay.patch" "$work/replay.patch"
-git init -q "$work/passenger"
-cd "$work/passenger"
-git fetch -q --depth=1 https://github.com/Zaneris/passenger "$passenger_rev"
-git checkout -q --detach FETCH_HEAD
-git apply --check "$work/replay.patch" && git apply "$work/replay.patch"
-mkdir -p "$work"/home "$work"/pkg
-export HOME="$work/home" NUGET_PACKAGES="$work/pkg/"
-# Include the trailing slash: AvaloniaHooks.props concatenates NuGetPackageRoot + avalonia/…
-dotnet build Passenger.slnx -m:5 -nr:false -p:NuGetPackageRoot="$NUGET_PACKAGES"
-
-export HOME="$work/profile" XDG_CONFIG_HOME="$work/profile/config" XDG_DATA_HOME="$work/profile/data" XDG_CACHE_HOME="$work/profile/cache" XDG_RUNTIME_DIR="$work/profile/runtime"
-mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
-env -u RR_PASSENGER_TRACE RR_PASSENGER_ADAPTER="$work/cli/rr-dotnet" RR_PASSENGER_HISTORY="$HISTORY" \
-  dotnet artifacts/bin/Passenger.App/debug/Passenger.dll "$SOURCE"
+tar -xzf artifacts/passenger-visual/Passenger-linux-x64.tar.gz
+env -u RR_PASSENGER_TRACE RR_PASSENGER_ADAPTER="$PWD/passenger/cli/rr-dotnet" \
+    RR_PASSENGER_HISTORY=/absolute/history.sqlite \
+    ./passenger/passenger /absolute/recorded-source
 ```
 
-Open a history with at least two adjacent hits on different lines. In the hamburger menu choose Run → Open rr Replay. Note the selected frame and editor arrow, step into the next hit, then use Step Back and verify both return. This indexed workflow does not need to run project code: the test selected **Open Without Trusting** when opening the source folder. For the timeline check, use a fixture with over 100 hits and at least one recurring line with a captured variable. Set a breakpoint there, open **Run → rr Timeline**, page forward, then apply that recorded file, line and variable together. Check the bucket counts and select a matching hit to seek to. Verify the editor, frame and values after the dialog closes. If verifying a raw stdio capture, run `python3 integrations/passenger/check-timeline-transcript.py /path/to/client.dap /path/to/adapter.dap` in rr_dotnet (one session, no source remapping). It checks the above DAP operations against their actual responses; it does not drive or replace the GUI test. Close the test IDE before deleting the disposable directory.
+Indexed replay needs Linux x86-64/glibc, X11 or XWayland, X11/ICE/SM and fontconfig/FreeType with a system font, and Python 3.9+ with SQLite. The archive includes the .NET runtime and the indexed CLI with `rr/series`. No SDK, system `dotnet`, or rr binary is needed to explore an existing history.
+
+## Full demo autostart
+
+On a separate fresh profile we used the full 4,334-hit `RrSample` index, remapped to a disposable source copy. With the opt-in environment from the [README](README.md), selecting **Open Without Trusting** started indexed replay automatically; no Run or Open Replay action was clicked. The timeline opened at #83, with the recording axis **#1–#4334** and exactly four `ComputeScore` returns on `Program.cs:44`: **83, 242, 647, 4180**. All four columns (`adjusted`, `checksum`, `fibonacci`, `input`) were visible alongside the source. The history checksum did not change.
+
+![Autostart demo with four returns on the full recording axis](timeline-demo.png)
+
+## Repeat the checks
+
+1. Apply the patch to a clean checkout as in the [installation instructions](README.md). To use a nondefault NuGet cache on Linux, include the trailing slash in `NUGET_PACKAGES` and pass `-p:NuGetPackageRoot="$NUGET_PACKAGES"`. Build with `dotnet build Passenger.slnx`; for the executable use `dotnet publish src/Passenger.App/Passenger.App.csproj -c Release -r linux-x64 --self-contained true`.
+2. Use a history with over 100 hits, recurring source lines, and at least one changing numeric variable. On a private graphical display, set `HOME` and the XDG directories to a disposable profile. Launch as above. Open rr replay, verify auto-show, page forward, set a source breakpoint, apply a line and variable filter, choose a numeric column, click an actual breakpoint marker, and step. Verify the frame, values, cursor, and persistent filter. Drag the title to another docking zone and verify that the same timeline moves.
+3. If logging raw stdio packets, run `python3 integrations/passenger/check-timeline-transcript.py /path/to/client.dap /path/to/adapter.dap` (one session, no source path remapping). This checks paging, filters, a nonempty numeric series, breakpoint density, a seek to a real breakpoint hit, subsequent stop/source refresh and step synchronization. It checks wire responses; it does not replace the visual docking test.

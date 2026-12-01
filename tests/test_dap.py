@@ -241,6 +241,51 @@ class HistoryTests(unittest.TestCase):
         self.req('rr/overview', False, buckets=257)
         self.req('rr/overview', False, breakpoints=1)
 
+    def test_series_uses_global_axis_and_recorded_source_filters(self):
+        page = self.req('rr/timeline', limit=1)
+        self.assertEqual(len(page['hits']), 1)
+        result = self.req('rr/series', variable='n', file='A.cs', line=2, buckets=4)
+        self.assertEqual((result['firstId'], result['lastId'], result['currentId']), (1, 6, 1))
+        self.assertEqual([(b['firstId'], b['lastId'], b['firstValue']) for b in result['buckets']],
+                         [(1, 1, None), (2, 3, '20'), (4, 4, None), (5, 6, '40')])
+        self.req('rr/seek', id=4)
+        self.assertEqual(self.req('rr/series', variable='n', file='A.cs', line=2, buckets=4)['currentId'], 4)
+        zero, = self.req('rr/series', variable="z' OR 1=1", buckets=1)['buckets']
+        self.assertEqual(zero, dict(firstId=1, lastId=6, count=0, nonNumericCount=0,
+                                    firstHitId=None,lastHitId=None,min=None,max=None,firstValue=None,lastValue=None))
+        self.req('rr/series', False)
+        self.req('rr/series', False, variable='')
+        for args in ({'buckets':513}, {'buckets':True}, {'firstId':0},
+                     {'lastId':7}, {'firstId':4,'lastId':3}, {'line':0}):
+            self.req('rr/series', False, variable='n', **args)
+
+    def test_series_reads_beyond_page_and_preserves_exact_values(self):
+        # Import via the real capture/index path; special values are recorded text,
+        # not JSON numbers. Include an exact key that cannot be used as a JSON path.
+        self.d.close()
+        raw = Path(self.path).with_suffix('.jsonl')
+        name = 'price[2]."net"'
+        large = '9007199254740993.00000000000000000001'
+        values = ['1e9999', None, 'NaN', '∞', 'not recorded', '-0.00', '2'*4097, '1e10000'] + [large]*1000
+        with raw.open('w') as f:
+            for v in values:
+                print(json.dumps(dict(file='C.cs',line=42,method='M',thread=2,values={name:v} if v is not None else {})), file=f)
+        store.build_index(raw, self.path)
+        self.d = dap.Adapter(self.messages.append)
+        self.addCleanup(self.d.close)
+        self.req('initialize')
+        self.req('launch', history=self.path)
+        self.req('configurationDone')
+        one, = self.req('rr/series', variable=name, buckets=1)['buckets']
+        self.assertEqual(one, dict(firstId=1,lastId=1008,count=1002,nonNumericCount=5,firstHitId=1,lastHitId=1008,
+                                   firstValue='1e9999',lastValue=large,min='-0.00',max='1E+9999'))
+        span = self.req('rr/series', variable=name, firstId=2,lastId=4, buckets=512)
+        self.assertEqual((span['firstId'], span['lastId']), (2,4))
+        self.assertEqual([(b['count'], b['nonNumericCount'], b['min']) for b in span['buckets']],
+                         [(0, 0, None), (0, 1, None), (0, 1, None)])
+        single, = self.req('rr/series', variable=name, firstId=1008)['buckets']
+        self.assertEqual((single['min'], single['max']), (large, large))
+
     def test_wire_session_and_recoverable_errors(self):
         inp, out = io.BytesIO(), io.BytesIO()
         for i, (cmd, args) in enumerate([('initialize', {}), ('launch', {'trace':'only'}),
