@@ -52,12 +52,34 @@ function runProcess(command, args, cwd, token, log) {
   });
 }
 
-function registerRecording(vscode, context) {
+function recordingHost(remoteName, platform = process.platform, env = process.env, release = require('node:os').release()) {
+  return {platform, wsl: platform === 'linux' && (remoteName === 'wsl' ||
+    !!env.WSL_DISTRO_NAME || /microsoft|\bwsl\b/i.test(release))};
+}
+
+async function windowsRecordingHelp(vscode) {
+  const action = 'View Microsoft WSL extension';
+  const choice = await vscode.window.showWarningMessage('Recording runs on Linux. Install Microsoft’s WSL extension, then use the Command Palette: “WSL: Reopen Folder in WSL”. Install rr .NET in the WSL window and run Record History there.', action);
+  if (choice === action) {
+    await vscode.env.openExternal(vscode.Uri.parse('https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-wsl'));
+  }
+}
+
+function recordingModes(wsl) {
+  const managed = {label:'Record managed history only',description:'No rr trace or native replay',mode:'managed-only'};
+  const native = {label:'Record with rr',description:wsl ? 'Requires working Linux perf counters (PMU); errors do not fall back to managed-only' : 'Source history and native replay (default)',mode:'rr'};
+  return wsl ? [managed,native] : [native,managed];
+}
+
+function registerRecording(vscode, context, host = recordingHost(vscode.env.remoteName), record = runProcess) {
   const {window, workspace} = vscode;
   const log = window.createOutputChannel('rr .NET Recording');
   let active = false, cancellation;
   context.subscriptions.push(log, {dispose(){ cancellation?.cancel(); }}, vscode.commands.registerCommand('rr-dotnet.recordHistory', async options => {
-    if (process.platform !== 'linux' || !workspace.isTrusted || !workspace.workspaceFolders?.length) {
+    if (host.platform === 'win32' && !vscode.env.remoteName) {
+      await windowsRecordingHelp(vscode); return false;
+    }
+    if (host.platform !== 'linux' || !workspace.isTrusted || !workspace.workspaceFolders?.length) {
       window.showWarningMessage('Recording requires a trusted workspace on a Linux extension host.'); return false;
     }
     if (active) { window.showWarningMessage('An rr .NET recording is already in progress.'); return false; }
@@ -69,8 +91,8 @@ function registerRecording(vscode, context) {
         const folder = workspace.getWorkspaceFolder(dll) || workspace.workspaceFolders[0];
         const output = await window.showInputBox({prompt:'New recording folder (must not already exist)',value:path.join(folder.uri.fsPath,`recording-${Date.now()}`)});
         if (!output) return false;
-        const mode = await window.showQuickPick([{label:'Record with rr',description:'Source history and native replay (default)',mode:'rr'},
-          {label:'Record managed history only',description:'No rr trace or native replay',mode:'managed-only'}],{title:'Recording mode'});
+        const mode = await window.showQuickPick(recordingModes(host.wsl),{title:'Recording mode',
+          placeHolder:host.wsl ? 'Managed-only recommended: WSL2 often lacks the PMU counters rr needs.' : 'Select a capture mode'});
         if (!mode) return false;
         options = {app:dll.fsPath,output,mode:mode.mode};
       }
@@ -82,7 +104,7 @@ function registerRecording(vscode, context) {
       cancellation = new vscode.CancellationTokenSource();
       await window.withProgress({location:vscode.ProgressLocation.Notification,title:`Recording ${path.basename(app)} (${mode})`,cancellable:true}, async (_,token) => {
         const sub = token.onCancellationRequested(() => cancellation?.cancel());
-        try { if (token.isCancellationRequested) cancellation.cancel(); await runProcess('python3',args,folder.uri.fsPath,cancellation.token,s => log.append(s)); }
+        try { if (token.isCancellationRequested) cancellation.cancel(); await record('python3',args,folder.uri.fsPath,cancellation.token,s => log.append(s)); }
         finally { sub.dispose(); }
       });
       const history = path.join(output,'history.sqlite');
@@ -95,4 +117,4 @@ function registerRecording(vscode, context) {
     } finally { active=false; cancellation?.dispose(); cancellation=undefined; }
   }));
 }
-module.exports = {registerRecording,runProcess,validate};
+module.exports = {registerRecording,recordingHost,recordingModes,runProcess,validate};

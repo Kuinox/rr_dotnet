@@ -2,7 +2,7 @@
   "name": "rr-dotnet",
   "displayName": "rr .NET Debugger",
   "description": "Explore an rr replay or an indexed .NET execution history.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "kuinox",
   "repository": "https://github.com/Kuinox/rr_dotnet.git",
   "engines": { "vscode": "^1.80.0" },
@@ -34,16 +34,17 @@
               "type": "object", "required": ["transport", "target"], "additionalProperties": false,
               "description": "Run the replay adapter on a trusted target. history and trace are paths on that target.",
               "properties": {
-                "transport": { "type": "string", "enum": ["ssh", "docker", "kubectl"], "description": "Authenticated stdio transport on the workspace extension host." },
-                "target": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "SSH host alias, Docker container name or ID, or Kubernetes pod name." },
+                "transport": { "type": "string", "enum": ["ssh", "docker", "kubectl", "wsl"], "description": "Stdio transport on the workspace extension host." },
+                "target": { "type": "string", "description": "SSH host alias, Docker container name or ID, Kubernetes pod name, or WSL distribution name." },
                 "cli": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "default": "/opt/rr-dotnet/cli/rr-dotnet", "description": "Absolute POSIX path to the installed rr-dotnet executable on the target." },
                 "workDir": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "description": "Existing writable directory on the target for private replay scratch files." },
                 "namespace": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Kubernetes namespace (kubectl only)." },
                 "container": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Container within the pod (kubectl only)." }
               },
               "oneOf": [
-                { "properties": { "transport": { "enum": ["kubectl"] } } },
-                { "properties": { "transport": { "enum": ["ssh", "docker"] } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } }
+                { "properties": { "transport": { "enum": ["kubectl"] }, "target": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$" } } },
+                { "properties": { "transport": { "enum": ["ssh", "docker"] }, "target": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$" } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } },
+                { "properties": { "transport": { "enum": ["wsl"] }, "target": { "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._ -]{0,251}[A-Za-z0-9._-])?$" } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } }
               ]
             },
             "sourceFileMap": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Indexed history: map recorded path prefixes to local source directories." },
@@ -60,16 +61,17 @@
               "type": "object", "required": ["transport", "target"], "additionalProperties": false,
               "description": "Run the replay adapter on a trusted target. history and trace are paths on that target.",
               "properties": {
-                "transport": { "type": "string", "enum": ["ssh", "docker", "kubectl"], "description": "Authenticated stdio transport on the workspace extension host." },
-                "target": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "SSH host alias, Docker container name or ID, or Kubernetes pod name." },
+                "transport": { "type": "string", "enum": ["ssh", "docker", "kubectl", "wsl"], "description": "Stdio transport on the workspace extension host." },
+                "target": { "type": "string", "description": "SSH host alias, Docker container name or ID, Kubernetes pod name, or WSL distribution name." },
                 "cli": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "default": "/opt/rr-dotnet/cli/rr-dotnet", "description": "Absolute POSIX path to the installed rr-dotnet executable on the target." },
                 "workDir": { "type": "string", "pattern": "^/[^\\u0000-\\u001f\\u007f]*$", "description": "Existing writable directory on the target for private replay scratch files." },
                 "namespace": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Kubernetes namespace (kubectl only)." },
                 "container": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$", "description": "Container within the pod (kubectl only)." }
               },
               "oneOf": [
-                { "properties": { "transport": { "enum": ["kubectl"] } } },
-                { "properties": { "transport": { "enum": ["ssh", "docker"] } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } }
+                { "properties": { "transport": { "enum": ["kubectl"] }, "target": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$" } } },
+                { "properties": { "transport": { "enum": ["ssh", "docker"] }, "target": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$" } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } },
+                { "properties": { "transport": { "enum": ["wsl"] }, "target": { "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9._ -]{0,251}[A-Za-z0-9._-])?$" } }, "not": { "anyOf": [{ "required": ["namespace"] }, { "required": ["container"] }] } }
               ]
             },
             "sourceFileMap": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Indexed history: map recorded path prefixes to local source directories." },

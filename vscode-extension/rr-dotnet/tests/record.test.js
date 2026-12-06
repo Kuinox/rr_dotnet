@@ -1,11 +1,60 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {validate,runProcess} = require('../record');
+const {validate,runProcess,registerRecording,recordingHost,recordingModes} = require('../record');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const token = {isCancellationRequested:false,onCancellationRequested:() => ({dispose(){}})};
+
+test('WSL extension host, distro environment and kernel hints recommend managed-only; native Linux keeps rr first', () => {
+  for (const [remote,env,release] of [['wsl',{},'6'],[undefined,{WSL_DISTRO_NAME:'Debian'},'6'],['ssh-remote',{},'6.6.87.2-microsoft-standard-WSL2']]) {
+    const host=recordingHost(remote,'linux',env,release);
+    assert.deepEqual(recordingModes(host.wsl).map(x=>x.mode),['managed-only','rr']);
+  }
+  assert.equal(recordingModes(recordingHost(undefined,'linux',{},'6.12-generic').wsl)[0].mode,'rr');
+  assert.equal(recordingHost('wsl','win32',{},'Microsoft').wsl,false);
+});
+
+function recordingCommand(api, host, runner) {
+  let command;
+  api.commands={registerCommand:(id,fn)=>{assert.equal(id,'rr-dotnet.recordHistory'); command=fn; return {dispose(){}};}};
+  api.window.createOutputChannel=()=>({clear(){},append(){},appendLine(){},show(){},dispose(){}});
+  registerRecording(api,{subscriptions:[],asAbsolutePath:p=>p},host,runner);
+  return command;
+}
+
+test('local Windows record offers the public WSL workflow without executing private commands', async () => {
+  let accept=false; const opened=[];
+  const api={workspace:{},env:{openExternal:url=>opened.push(url)},Uri:{parse:s=>s},window:{
+    async showWarningMessage(text,action){assert.match(text,/WSL: Reopen Folder in WSL/);return accept? action:undefined;}
+  }};
+  const command=recordingCommand(api,{platform:'win32',wsl:false},assert.fail);
+  assert.equal(await command(),false); assert.deepEqual(opened,[]);
+  accept=true; assert.equal(await command(),false);
+  assert.deepEqual(opened,['https://marketplace.visualstudio.com/items?itemName=ms-vscode-remote.remote-wsl']);
+});
+
+test('WSL picker explains PMU; managed-only uses its flag and explicit rr failure is never retried', async t => {
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'wsl-record-')); t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const build=path.join(root,'Debug'); await fs.mkdir(build);
+  for(const name of ['App.dll','App.pdb','App.runtimeconfig.json']) await fs.writeFile(path.join(build,name),'');
+  const app=path.join(build,'App.dll'), folder={uri:{fsPath:root}};
+  let pick=0, launches=0; const runs=[], errors=[];
+  const api={env:{remoteName:'wsl'},workspace:{isTrusted:true,workspaceFolders:[folder],getWorkspaceFolder:()=>folder},
+    window:{showOpenDialog:async()=>[{fsPath:app}],showInputBox:async()=>path.join(root,`bundle${pick}`),
+      showQuickPick:async(items,options)=>{assert.match(options.placeHolder,/WSL2.*PMU/);return items[pick];},
+      showErrorMessage:m=>errors.push(m),withProgress:(_,work)=>work(null,token)},Uri:{file:s=>s},
+    CancellationTokenSource:class {constructor(){this.token=token;} dispose(){}},ProgressLocation:{Notification:1},
+    debug:{startDebugging:async()=>{launches++;return true;}}};
+  const run=async(cmd,args,cwd)=>{runs.push(args);assert.equal(cwd,root);assert.equal(cmd,'python3');
+    if(pick===1) throw Error('rr: PMU unavailable');
+    const out=args[args.indexOf('--out')+1]; await fs.mkdir(out); await fs.writeFile(path.join(out,'history.sqlite'),'');};
+  const command=recordingCommand(api,{platform:'linux',wsl:true},run);
+  assert.equal(await command(),true); pick=1;
+  assert.equal(await command(),false); assert.equal(launches,1); assert.deepEqual(errors,['rr: PMU unavailable']);
+  assert.deepEqual(runs.map(args=>args.includes('--managed-only')),[true,false]);
+});
 
 test('validates a new bundle away from Debug outputs, including symlinks', async t => {
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(),'rr record '));

@@ -16,7 +16,8 @@ function liveLauncher(debug, session, platform = process.platform) {
   return async event => {
     if (!Number.isSafeInteger(event) || event < 1) throw new Error('This hit has no usable rr event.');
     const started = await debug.startDebugging(session.workspaceFolder, {
-      type: 'rr-dotnet', request: 'launch', name: `Live rr · event ${event}`, trace, event: String(event), ...(remote ? {remote: {...remote}} : {})
+      type: 'rr-dotnet', request: 'launch', name: `Live rr · event ${event}`, trace, event: String(event), ...(remote ? {remote: {...remote}} : {}),
+      ...(session.configuration.sourceFileMap ? {sourceFileMap: {...session.configuration.sourceFileMap}} : {})
     });
     if (!started) throw new Error(`Could not open ${trace} at rr event ${event}. See the Debug Console.`);
   };
