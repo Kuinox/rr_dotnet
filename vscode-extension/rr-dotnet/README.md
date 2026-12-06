@@ -1,10 +1,12 @@
 # rr .NET for VS Code
 
+**Windows with WSL2:** see the [WSL2 quick start](WSL2.md) for recording in a WSL window or connecting a Windows-local window to a distro.
+
 Use **rr .NET: Open Indexed History** to select a recording's `history.sqlite` and open its timeline. Use **rr .NET: Open Timeline** to return to the timeline for the active `rr-dotnet` debug session. The indexed backend reads captured hits; it does not run a native replay. 
 
 ## Record an application
 
-On a trusted Linux workspace host, build a framework-dependent Debug application with a portable PDB, then run **rr .NET: Record .NET history…**. Select the application DLL, enter a **new** output directory outside the build folder, and select a capture mode. **Record with rr** (the default) captures native replay and source history on supported x86-64 Linux hosts. **Record managed history only** explicitly skips rr. Neither mode modifies the selected build; both execute a staged copy of your application with its normal filesystem and network access. The workspace folder is its working directory.
+On a trusted Linux workspace host, build a framework-dependent Debug application with a portable PDB, then run **rr .NET: Record .NET history…**. Select the application DLL, enter a **new** output directory outside the build folder, and select a capture mode. **Record with rr** (listed first on ordinary Linux; managed-only is listed first under WSL) captures native replay and source history on supported x86-64 Linux hosts. **Record managed history only** explicitly skips rr. Neither mode modifies the selected build; both execute a staged copy of your application with its normal filesystem and network access. The workspace folder is its working directory.
 
 The **rr .NET Recording** output channel shows the application and CLI diagnostics. Cancel from the progress notification to stop the process group. A failure or cancellation retains any partial output for diagnosis and does not open a debug session. On success the new history opens with its timeline. For application arguments, instrumentation filters, or additional assemblies, use the repository CLI.
 

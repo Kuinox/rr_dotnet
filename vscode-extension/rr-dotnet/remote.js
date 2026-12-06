@@ -6,8 +6,10 @@ function remoteArgs(remote) {
     throw new Error('Invalid remote configuration: only transport, target, cli, container, namespace and workDir are supported.');
   }
   const {transport,target} = remote;
-  if (!['ssh','docker','kubectl'].includes(transport)) throw new Error('remote.transport must be ssh, docker or kubectl.');
-  if (typeof target !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/.test(target) || /[\r\n]/.test(target)) throw new Error('Specify one remote.target host, container or pod name (not a command or option).');
+  if (!['ssh','docker','kubectl','wsl'].includes(transport)) throw new Error('remote.transport must be ssh, docker, kubectl or wsl.');
+  const wsl = transport === 'wsl';
+  const name = wsl ? /^[A-Za-z0-9](?:[A-Za-z0-9._ -]{0,251}[A-Za-z0-9._-])?$/ : /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
+  if (typeof target !== 'string' || !name.test(target) || /[\r\n]/.test(target)) throw new Error('Specify one remote.target host, container, pod or installed WSL distribution name (not a command or option).');
   const args = ['--transport', transport, '--target', target];
   for (const [key,flag] of [['cli','--cli'],['workDir','--work-dir'],['container','--container'],['namespace','--namespace']]) {
     if (remote[key] === undefined) continue;
@@ -19,6 +21,10 @@ function remoteArgs(remote) {
     }
     args.push(flag,v);
   }
+  // wsl.exe receives argv directly: no shell, distro default command, Python on
+  // the Windows host, or wslpath conversion of already-POSIX launch paths.
+  if (wsl) return ['--distribution',target,'--exec',remote.cli ?? '/opt/rr-dotnet/cli/rr-dotnet','dap',
+    ...(remote.workDir !== undefined ? ['--work-dir',remote.workDir] : [])];
   return args;
 }
 module.exports = { remoteArgs };
